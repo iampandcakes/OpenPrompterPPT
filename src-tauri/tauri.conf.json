@@ -11,17 +11,17 @@
   },
   "app": {
     "windows": [
-        {
-            "title": "openprompterppt",
-            "label": "openprompterppt",
-            "width": 600,
-            "height": 800,
-            "alwaysOnTop": true,
-            "focus": false,
-            "focusable": false,
-            "contentProtected": true,
-            "skipTaskbar": false
-        }
+      {
+        "title": "openprompterppt",
+        "label": "main",
+        "width": 600,
+        "height": 800,
+        "alwaysOnTop": true,
+        "focus": false,
+        "focusable": false,
+        "contentProtected": true,
+        "skipTaskbar": false
+      }
     ],
     "security": {
       "csp": null
@@ -36,6 +36,7 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "externalBin": [ "binaries/ppt-bridge" ]
   }
 }
