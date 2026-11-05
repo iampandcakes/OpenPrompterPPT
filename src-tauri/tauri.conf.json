@@ -1,0 +1,41 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "openprompterppt",
+  "version": "0.1.0",
+  "identifier": "com.mrseb.openprompterppt",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../build"
+  },
+  "app": {
+    "windows": [
+        {
+            "title": "openprompterppt",
+            "label": "openprompterppt",
+            "width": 600,
+            "height": 800,
+            "alwaysOnTop": true,
+            "focus": false,
+            "focusable": false,
+            "contentProtected": true,
+            "skipTaskbar": false
+        }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}
