@@ -7,12 +7,19 @@
 // Example output, one JSON object per line:
 //   {"type":"status","state":"no_powerpoint"}
 //   {"type":"status","state":"no_presentation"}
-//   {"type":"slide","mode":"show","slide":4,"total":20,"notes":"Hello\nworld"}
+//   {"type":"slide","mode":"show","slide":4,"total":20,"notes":"Plain text",
+//    "paragraphs":[{"bullet":true,"level":1,"runs":[{"t":"Hello","b":true}]}]}
 //
 // "mode" is "show" while a slideshow is running, or "edit" when you are just
 // looking at the deck in normal editing view (handy for testing).
+//
+// "notes" is the plain text (useful later for matching your voice).
+// "paragraphs" is the same text with formatting: bold (b), italic (i),
+// underline (u) and strikethrough (s) on each run of text, plus bullets and
+// indent levels on each paragraph.
 
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -26,32 +33,30 @@ static class Program
     static string lastStatus = null;
     static int lastSlide = -1;
     static string lastMode = null;
-    static string lastNotes = null;
+    static string lastPlain = null;
+    static string lastLine = null;
 
-    static void Main()
+    static void Main(string[] args)
     {
         // UTF-8 without a byte-order mark, flushed after every line.
         output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
         output.AutoFlush = true;
         output.NewLine = "\n";
 
-        StartParentWatcher();
+        StartParentWatcher(args);
 
         object app = null;
-        DateTime lastRefresh = DateTime.UtcNow;
+        DateTime lastRepeat = DateTime.UtcNow;
 
         while (true)
         {
-            // Every 2 seconds, forget what we last said so the next poll prints
-            // the current state again. That way the app still gets the notes even
-            // if it started listening after PowerPoint was already open.
-            if ((DateTime.UtcNow - lastRefresh).TotalSeconds >= 2)
+            // Every 2 seconds, say the last thing again. That way the app still
+            // gets the notes even if it started listening after PowerPoint was
+            // already open. This does not touch PowerPoint, so it costs nothing.
+            if ((DateTime.UtcNow - lastRepeat).TotalSeconds >= 2)
             {
-                lastStatus = null;
-                lastSlide = -1;
-                lastMode = null;
-                lastNotes = null;
-                lastRefresh = DateTime.UtcNow;
+                lastRepeat = DateTime.UtcNow;
+                if (lastLine != null) Write(lastLine);
             }
 
             try
@@ -129,23 +134,30 @@ static class Program
 
         int index = slide.SlideIndex;
         int total = presentation.Slides.Count;
-        string notes = GetNotes(slide);
 
-        if (index != lastSlide || mode != lastMode || notes != lastNotes)
-        {
-            Emit("{\"type\":\"slide\",\"mode\":\"" + mode + "\",\"slide\":" + index +
-                 ",\"total\":" + total + ",\"notes\":" + Quote(notes) + "}");
-            lastSlide = index;
-            lastMode = mode;
-            lastNotes = notes;
-            lastStatus = "ok";
-        }
+        // Quick check first: read only the plain text. The slower formatted
+        // read below only happens when the slide or its text has changed, so
+        // PowerPoint is not kept busy while you present.
+        object notesShape = FindNotesShape(slide);
+        string plain = ReadPlain(notesShape);
+
+        if (index == lastSlide && mode == lastMode && plain == lastPlain) return;
+
+        string rich = ReadRich(notesShape, plain);
+
+        Emit("{\"type\":\"slide\",\"mode\":\"" + mode + "\",\"slide\":" + index +
+             ",\"total\":" + total + ",\"notes\":" + Quote(plain) +
+             ",\"paragraphs\":" + rich + "}");
+
+        lastSlide = index;
+        lastMode = mode;
+        lastPlain = plain;
+        lastStatus = "ok";
     }
 
-    // Finds the notes text box on a slide's notes page and returns its text.
-    static string GetNotes(dynamic slide)
+    // Finds the notes text box on a slide's notes page. Returns null if none.
+    static object FindNotesShape(dynamic slide)
     {
-        string text = "";
         try
         {
             dynamic shapes = slide.NotesPage.Shapes;
@@ -158,8 +170,7 @@ static class Program
                     // Type 14 = placeholder, placeholder type 2 = the notes body.
                     if (shape.Type == 14 && shape.PlaceholderFormat.Type == 2 && shape.HasTextFrame != 0)
                     {
-                        text = shape.TextFrame.TextRange.Text;
-                        break;
+                        return (object)shape;
                     }
                 }
                 catch (COMException)
@@ -172,10 +183,108 @@ static class Program
         {
             // No notes page available.
         }
+        return null;
+    }
 
-        // PowerPoint uses \r for new paragraphs and \v for soft line breaks.
-        // Turn both into normal \n line breaks.
+    // The notes as plain text, with normal \n line breaks.
+    static string ReadPlain(object shapeObject)
+    {
+        if (shapeObject == null) return "";
+        try
+        {
+            dynamic shape = shapeObject;
+            string raw = shape.TextFrame.TextRange.Text;
+            return Clean(raw);
+        }
+        catch (COMException)
+        {
+            return "";
+        }
+    }
+
+    // PowerPoint uses \r for new paragraphs and \v for soft line breaks.
+    // Turn both into normal \n line breaks.
+    static string Clean(string text)
+    {
         return text.Replace("\r\n", "\n").Replace('\r', '\n').Replace('\v', '\n');
+    }
+
+    // The notes as a JSON list of paragraphs, each with its runs of formatted text.
+    // If anything goes wrong we fall back to plain paragraphs with no formatting,
+    // so the notes always show up.
+    static string ReadRich(object shapeObject, string plain)
+    {
+        if (shapeObject == null) return "[]";
+        try
+        {
+            dynamic shape = shapeObject;
+            // TextFrame2 is the newer text API. It knows about strikethrough.
+            object textRange = shape.TextFrame2.TextRange;
+            return RichFromTextRange(textRange);
+        }
+        catch (Exception)
+        {
+            return PlainAsParagraphs(plain);
+        }
+    }
+
+    static string RichFromTextRange(object textRangeObject)
+    {
+        dynamic textRange = textRangeObject;
+        var sb = new StringBuilder("[");
+
+        int paragraphCount = textRange.Paragraphs.Count;
+        for (int p = 1; p <= paragraphCount; p++)
+        {
+            dynamic paragraph = textRange.Paragraphs(p, 1);
+            bool bullet = paragraph.ParagraphFormat.Bullet.Visible != 0;
+            int level = paragraph.ParagraphFormat.IndentLevel;
+
+            if (p > 1) sb.Append(",");
+            sb.Append("{\"bullet\":" + (bullet ? "true" : "false") +
+                      ",\"level\":" + level + ",\"runs\":[");
+
+            // A "run" is a stretch of text that shares the same formatting.
+            bool firstRun = true;
+            int runCount = paragraph.Runs.Count;
+            for (int r = 1; r <= runCount; r++)
+            {
+                dynamic run = paragraph.Runs(r, 1);
+                string text = run.Text;
+                text = text.Replace("\r", "").Replace('\v', '\n');
+                if (text.Length == 0) continue;
+
+                dynamic font = run.Font;
+                if (!firstRun) sb.Append(",");
+                firstRun = false;
+
+                sb.Append("{\"t\":" + Quote(text));
+                if (font.Bold != 0) sb.Append(",\"b\":true");
+                if (font.Italic != 0) sb.Append(",\"i\":true");
+                if (font.UnderlineStyle != 0) sb.Append(",\"u\":true");
+                if (font.Strike != 0) sb.Append(",\"s\":true");
+                sb.Append("}");
+            }
+
+            sb.Append("]}");
+        }
+
+        return sb.Append("]").ToString();
+    }
+
+    // Plain text turned into the same paragraph format, with no formatting.
+    static string PlainAsParagraphs(string plain)
+    {
+        var sb = new StringBuilder("[");
+        string[] lines = plain.Split('\n');
+        for (int i = 0; i < lines.Length; i++)
+        {
+            if (i > 0) sb.Append(",");
+            sb.Append("{\"bullet\":false,\"level\":1,\"runs\":[");
+            if (lines[i].Length > 0) sb.Append("{\"t\":" + Quote(lines[i]) + "}");
+            sb.Append("]}");
+        }
+        return sb.Append("]").ToString();
     }
 
     static void SetStatus(string state)
@@ -186,12 +295,19 @@ static class Program
         // Forget the last slide so it is announced again when it comes back.
         lastSlide = -1;
         lastMode = null;
-        lastNotes = null;
+        lastPlain = null;
 
         Emit("{\"type\":\"status\",\"state\":\"" + state + "\"}");
     }
 
+    // Prints a line and remembers it so it can be repeated every 2 seconds.
     static void Emit(string line)
+    {
+        lastLine = line;
+        Write(line);
+    }
+
+    static void Write(string line)
     {
         try
         {
@@ -225,16 +341,31 @@ static class Program
         return sb.Append('"').ToString();
     }
 
-    // When the Tauri app closes, it closes our input. We notice and quit, so this
-    // program never lingers in the background.
-    static void StartParentWatcher()
+    // Makes sure this program never lingers in the background after the app closes.
+    // There are two checks, so if one fails the other still works:
+    //  1. The app passes us its process number. When that process ends, we quit.
+    //  2. When the app closes our input pipe, we quit.
+    static void StartParentWatcher(string[] args)
     {
-        var watcher = new Thread(() =>
+        int parentId;
+        if (args.Length > 0 && int.TryParse(args[0], out parentId))
+        {
+            var processWatcher = new Thread(() =>
+            {
+                try { Process.GetProcessById(parentId).WaitForExit(); }
+                catch (Exception) { }   // the process is already gone
+                Environment.Exit(0);
+            });
+            processWatcher.IsBackground = true;
+            processWatcher.Start();
+        }
+
+        var inputWatcher = new Thread(() =>
         {
             try { while (Console.In.ReadLine() != null) { } } catch (Exception) { }
             Environment.Exit(0);
         });
-        watcher.IsBackground = true;
-        watcher.Start();
+        inputWatcher.IsBackground = true;
+        inputWatcher.Start();
     }
 }

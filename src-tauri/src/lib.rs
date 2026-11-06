@@ -10,7 +10,8 @@ fn greet(name: &str) -> String {
 fn start_bridge(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let command = match app.shell().sidecar("ppt-bridge") {
-            Ok(cmd) => cmd,
+            // Pass our own process number so the bridge quits when we do.
+            Ok(cmd) => cmd.args([std::process::id().to_string()]),
             Err(e) => {
                 eprintln!("bridge: could not find sidecar: {e}");
                 return;
