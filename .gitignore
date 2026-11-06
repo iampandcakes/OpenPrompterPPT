@@ -8,3 +8,5 @@ node_modules
 !.env.example
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
+# Compiled PowerPoint bridge (rebuilt by bridge\build.ps1)
+src-tauri/binaries/*.exe

@@ -21,7 +21,6 @@
   let total = 0;
   let mode = "";
   let notesHtml = "";
-  let debug = "";
   let lastPayload = "";
 
   // Makes text safe to put inside HTML.
@@ -108,14 +107,6 @@
         }
         notesHtml = toHtml(list);
 
-        // Temporary: shows what the bridge sent. Delete when notes work.
-        if (data.paragraphs === undefined) {
-          debug = "no paragraphs field (old bridge?)";
-        } else {
-          debug = "paragraphs: " + rich.length;
-        }
-        debug += ", notes: " + plain.length + " chars";
-
         status = "";
       } else if (data.type === "status") {
         if (data.state === "no_powerpoint") {
@@ -135,8 +126,9 @@
   {#if status}
     <p class="status">{status}</p>
   {:else}
-    <p class="status">Slide {slide} of {total} ({mode})</p>
-    <p class="debug">{debug}</p>
+    <p class="status">
+      Slide {slide} of {total} &middot; {total - slide} left ({mode})
+    </p>
     <div class="notes">{@html notesHtml}</div>
   {/if}
 </main>
@@ -154,10 +146,6 @@
   .status {
     opacity: 0.6;
     font-size: 1rem;
-  }
-  .debug {
-    opacity: 0.4;
-    font-size: 0.8rem;
   }
   .notes {
     font-size: 2rem;
