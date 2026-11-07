@@ -28,12 +28,14 @@
   const PIXELS_PER_LEVEL = 8; // speed level 1 = 8 pixels per second
   const MIN_LEVEL = 1;
   const MAX_LEVEL = 30;
-  const NUDGE = 120; // pixels moved by the up/down controls
+  const NUDGE = 160; // pixels moved by the up/down controls
+  const NUDGE_SMOOTHING = 6; // higher = snappier nudges, lower = softer
 
   let playing = false;
   let level = 3;
   let onTop = true;
   let pos = 0; // how far the notes have been scrolled, in pixels
+  let pending = 0; // nudge distance still to travel, in pixels
 
   let viewport: HTMLDivElement;
   let content: HTMLDivElement;
@@ -57,18 +59,45 @@
     if (playing) {
       setPos(pos + level * PIXELS_PER_LEVEL * seconds);
     }
+    if (pending !== 0) {
+      if (Math.abs(pending) <= 0.5) {
+        setPos(pos + pending);
+        pending = 0;
+      } else {
+        // Cover a share of the remaining distance each frame, so the
+        // text glides in and settles gently.
+        const step = pending * (1 - Math.exp(-seconds * NUDGE_SMOOTHING));
+        const before = pos;
+        setPos(pos + step);
+        const moved = pos - before;
+        pending -= moved;
+        // Reached the top or bottom of the notes: nothing left to do.
+        if (Math.abs(moved) < Math.abs(step) * 0.5) pending = 0;
+      }
+    }
     frameId = requestAnimationFrame(frame);
   }
 
-  // Handles commands from hotkeys (and later, the network remote).
+  // Handles commands from hotkeys and OSC (and later, the browser remote).
   function handleControl(event: { payload: string }) {
     const command = event.payload;
     if (command === "toggle") playing = !playing;
+    if (command === "play") playing = true;
+    if (command === "pause") playing = false;
+    if (command.startsWith("speed:")) {
+      const value = parseInt(command.substring(6), 10);
+      if (!isNaN(value)) {
+        level = Math.min(MAX_LEVEL, Math.max(MIN_LEVEL, value));
+      }
+    }
     if (command === "faster") level = Math.min(MAX_LEVEL, level + 1);
     if (command === "slower") level = Math.max(MIN_LEVEL, level - 1);
-    if (command === "up") setPos(pos - NUDGE);
-    if (command === "down") setPos(pos + NUDGE);
-    if (command === "top") setPos(0);
+    if (command === "up") pending -= NUDGE;
+    if (command === "down") pending += NUDGE;
+    if (command === "top") {
+      pending = 0;
+      setPos(0);
+    }
   }
 
   function onWheel(event: WheelEvent) {
@@ -154,6 +183,7 @@
       // A new slide starts from the top. Editing notes on the same
       // slide keeps your place.
       const changed = data.slide !== slide || data.mode !== mode;
+      if (changed) pending = 0;
 
       slide = data.slide;
       total = data.total;
@@ -181,6 +211,7 @@
       notesHtml = "";
       slide = 0;
       mode = "";
+      pending = 0;
       tick().then(() => setPos(0));
     }
   }
