@@ -1,4 +1,5 @@
 use std::net::UdpSocket;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -16,20 +17,96 @@ fn greet(name: &str) -> String {
 }
 
 // ---------------------------------------------------------------------
+// Settings
+//
+// The settings are stored as a JSON file in the app's config folder
+// (on Windows, under AppData\Roaming). This code does not need to know
+// what the settings are: the page decides that (see src/lib/settings.ts).
+// It only saves and loads them, and tells the teleprompter window when
+// they change.
+// ---------------------------------------------------------------------
+
+fn settings_path(app: &AppHandle) -> Option<PathBuf> {
+    let folder = app.path().app_config_dir().ok()?;
+    Some(folder.join("settings.json"))
+}
+
+#[tauri::command]
+fn get_settings(app: AppHandle) -> serde_json::Value {
+    let empty = serde_json::json!({});
+    let path = match settings_path(&app) {
+        Some(path) => path,
+        None => return empty,
+    };
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).unwrap_or(empty),
+        Err(_) => empty,
+    }
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, settings: serde_json::Value) -> Result<(), String> {
+    let path = settings_path(&app).ok_or("could not find the config folder")?;
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    }
+    let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    let _ = app.emit("settings-changed", settings);
+    Ok(())
+}
+
+// Opens the settings window, or brings it forward if it is already open.
+// The window is made on a separate thread, because creating windows
+// directly inside a command can freeze the app on Windows.
+fn open_settings(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Some(window) = app.get_webview_window("settings") {
+            let _ = window.show();
+            let _ = window.set_focus();
+            return;
+        }
+        let result = tauri::WebviewWindowBuilder::new(
+            &app,
+            "settings",
+            tauri::WebviewUrl::App("settings".into()),
+        )
+        .title("Teleprompter settings")
+        .inner_size(540.0, 780.0)
+        .always_on_top(true)
+        .content_protected(true)
+        .build();
+        if let Err(e) = result {
+            eprintln!("settings: could not open the window: {e}");
+        }
+    });
+}
+
+#[tauri::command]
+fn open_settings_window(app: AppHandle) {
+    open_settings(&app);
+}
+
+// ---------------------------------------------------------------------
 // Controls
 //
 // Every way of controlling the teleprompter (hotkeys, OSC, and later a
 // browser remote) goes through send_control. Most commands are passed
-// on to the page, which does the scrolling. The "ontop" commands are
-// handled here because they change the window itself.
+// on to the page, which does the scrolling. A few are handled here
+// because they change the windows themselves.
 //
 // Commands: toggle, play, pause, faster, slower, up, down, top,
-//           speed:N (N = 1 to 30), ontop, ontop:on, ontop:off
+//           speed:N (N = 1 to 30), ontop, ontop:on, ontop:off, settings
 // ---------------------------------------------------------------------
 
 static ON_TOP: AtomicBool = AtomicBool::new(true);
 
 fn send_control(app: &AppHandle, command: &str) {
+    if command == "settings" {
+        open_settings(app);
+        return;
+    }
     if command == "ontop" || command == "ontop:on" || command == "ontop:off" {
         let new_value = match command {
             "ontop:on" => true,
@@ -64,6 +141,7 @@ fn hotkey_list() -> Vec<(Shortcut, &'static str)> {
         (Shortcut::new(Some(mods), Code::ArrowDown), "down"),
         (Shortcut::new(Some(mods), Code::Home), "top"),
         (Shortcut::new(Some(mods), Code::KeyT), "ontop"),
+        (Shortcut::new(Some(mods), Code::KeyS), "settings"),
     ]
 }
 
@@ -249,7 +327,12 @@ pub fn run() {
             start_osc(app.handle().clone());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![greet])
+        .invoke_handler(tauri::generate_handler![
+            greet,
+            get_settings,
+            save_settings,
+            open_settings_window
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

@@ -1,6 +1,15 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { listen } from "@tauri-apps/api/event";
+  import { invoke } from "@tauri-apps/api/core";
+  import {
+    DEFAULTS,
+    fontStack,
+    loadSettings,
+    mergeSettings,
+  } from "$lib/settings";
+  import type { Settings } from "$lib/settings";
+  import "$lib/fonts.css";
 
   type Run = {
     t: string;
@@ -16,6 +25,9 @@
     runs: Run[];
   };
 
+  // ---- Settings (loaded from the settings file) ----
+  let s: Settings = { ...DEFAULTS };
+
   // ---- What is shown ----
   let status = "Waiting for PowerPoint...";
   let slide = 0;
@@ -28,11 +40,9 @@
   const PIXELS_PER_LEVEL = 8; // speed level 1 = 8 pixels per second
   const MIN_LEVEL = 1;
   const MAX_LEVEL = 30;
-  const NUDGE = 120; // pixels moved by the up/down controls
-  const NUDGE_SMOOTHING = 10; // higher = snappier nudges, lower = softer
 
   let playing = false;
-  let level = 3;
+  let level = DEFAULTS.defaultSpeed;
   let onTop = true;
   let pos = 0; // how far the notes have been scrolled, in pixels
   let pending = 0; // nudge distance still to travel, in pixels
@@ -46,6 +56,41 @@
     const max = Math.max(0, content.scrollHeight - viewport.clientHeight);
     pos = Math.min(Math.max(value, 0), max);
     content.style.transform = "translate3d(0," + -pos + "px,0)";
+  }
+
+  // Works out where the reading line sits and leaves room above and
+  // below the notes so the first and last lines can reach it.
+  function layout() {
+    if (!viewport || !content) return;
+    const height = viewport.clientHeight;
+    const top = height * (s.bandPosition / 100);
+    document.documentElement.style.setProperty("--band-top", top + "px");
+    content.style.paddingTop = top + "px";
+    content.style.paddingBottom = Math.max(0, height - top) + "px";
+    setPos(pos);
+  }
+
+  // Applies a new set of settings to the page.
+  function applySettings(next: Settings) {
+    const speedChanged = next.defaultSpeed !== s.defaultSpeed;
+    s = next;
+    if (speedChanged) {
+      level = Math.min(MAX_LEVEL, Math.max(MIN_LEVEL, Math.round(s.defaultSpeed)));
+    }
+
+    const root = document.documentElement.style;
+    root.setProperty("--font-family", fontStack(next));
+    root.setProperty("--font-size", next.fontSize + "px");
+    root.setProperty("--line-height", String(next.lineHeight));
+    root.setProperty("--text-color", next.textColor);
+    root.setProperty("--bg-color", next.backgroundColor);
+    root.setProperty("--margin-x", next.marginX + "px");
+    root.setProperty("--band-color", next.bandColor);
+    root.setProperty("--band-opacity", next.bandOpacity + "%");
+    root.setProperty("--dim-amount", next.dimAmount + "%");
+
+    // Wait for the page to update, then measure the text again.
+    tick().then(layout);
   }
 
   // Runs on every screen refresh and moves the text while playing.
@@ -66,7 +111,7 @@
       } else {
         // Cover a share of the remaining distance each frame, so the
         // text glides in and settles gently.
-        const step = pending * (1 - Math.exp(-seconds * NUDGE_SMOOTHING));
+        const step = pending * (1 - Math.exp(-seconds * s.nudgeSmoothing));
         const before = pos;
         setPos(pos + step);
         const moved = pos - before;
@@ -92,8 +137,8 @@
     }
     if (command === "faster") level = Math.min(MAX_LEVEL, level + 1);
     if (command === "slower") level = Math.max(MIN_LEVEL, level - 1);
-    if (command === "up") pending -= NUDGE;
-    if (command === "down") pending += NUDGE;
+    if (command === "up") pending -= s.nudge;
+    if (command === "down") pending += s.nudge;
     if (command === "top") {
       pending = 0;
       setPos(0);
@@ -105,14 +150,18 @@
   }
 
   function onResize() {
-    setPos(pos);
+    layout();
+  }
+
+  function openSettings() {
+    invoke("open_settings_window");
   }
 
   // ---- Building the notes ----
 
   // Makes text safe to put inside HTML.
-  function esc(s: string): string {
-    return s
+  function esc(text: string): string {
+    return text
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;");
@@ -217,11 +266,16 @@
   }
 
   onMount(() => {
+    loadSettings().then(applySettings);
+
     const unlisteners = [
       listen<string>("bridge-event", handleBridge),
       listen<string>("control", handleControl),
       listen<boolean>("ontop", (event) => {
         onTop = event.payload;
+      }),
+      listen<unknown>("settings-changed", (event) => {
+        applySettings(mergeSettings(event.payload));
       }),
     ];
 
@@ -240,23 +294,49 @@
   });
 </script>
 
-<main>
-  <div class="bar">
-    {#if status}
-      <span>{status}</span>
-    {:else}
+<main
+  class="stage"
+  style="transform: scale({s.mirrorX ? -1 : 1}, {s.mirrorY ? -1 : 1})"
+>
+  {#if s.showBar}
+    <div class="bar">
+      {#if status}
+        <span>{status}</span>
+      {:else}
+        <span>
+          Slide {slide} of {total} &middot; {total - slide} left ({mode})
+        </span>
+      {/if}
       <span>
-        Slide {slide} of {total} &middot; {total - slide} left ({mode})
+        {playing ? "Playing" : "Paused"} &middot; speed {level}
+        {#if onTop}&middot; on top{/if}
+        &middot;
+        <button class="link" on:click={openSettings}>Settings</button>
       </span>
-    {/if}
-    <span>
-      {playing ? "Playing" : "Paused"} &middot; speed {level}
-      {#if onTop}&middot; on top{/if}
-    </span>
-  </div>
+    </div>
+  {/if}
+
+  {#if s.stripHeight > 0}
+    <div
+      class="strip"
+      class:bottom={s.stripPosition === "bottom"}
+      style="height: {s.stripHeight}px"
+    >
+      {#if s.stripUrl}
+        <iframe title="Timer" src={s.stripUrl}></iframe>
+      {/if}
+    </div>
+  {/if}
 
   <div class="viewport" bind:this={viewport}>
+    {#if s.bandEnabled}
+      <div class="band"></div>
+    {/if}
     <div class="notes" bind:this={content}>{@html notesHtml}</div>
+    {#if s.dimOutside}
+      <div class="dim dim-top"></div>
+      <div class="dim dim-bottom"></div>
+    {/if}
   </div>
 </main>
 
@@ -266,42 +346,104 @@
     height: 100%;
     margin: 0;
     overflow: hidden;
-    background: #111;
-    color: #fff;
-    font-family: sans-serif;
+    background: var(--bg-color, #111111);
+    color: var(--text-color, #ffffff);
+    font-family: var(--font-family, sans-serif);
   }
-  main {
+  .stage {
     display: flex;
     flex-direction: column;
     height: 100vh;
   }
   .bar {
+    order: 0;
     flex: none;
     display: flex;
     justify-content: space-between;
     gap: 1rem;
     padding: 0.6rem 1.5rem;
+    font-family: sans-serif;
     font-size: 0.9rem;
     opacity: 0.6;
   }
-  .viewport {
-    flex: 1;
+  .link {
+    background: none;
+    border: none;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .strip {
+    order: 1;
+    flex: none;
     overflow: hidden;
-    padding: 0 1.5rem;
+  }
+  .strip.bottom {
+    order: 3;
+  }
+  .strip iframe {
+    width: 100%;
+    height: 100%;
+    border: 0;
+  }
+  .viewport {
+    order: 2;
+    flex: 1;
+    position: relative;
+    overflow: hidden;
+    padding: 0 var(--margin-x, 24px);
+  }
+  .band {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: var(--band-top, 0px);
+    height: calc(var(--font-size, 32px) * var(--line-height, 1.5));
+    background: color-mix(
+      in srgb,
+      var(--band-color, #3a3a3a) var(--band-opacity, 100%),
+      transparent
+    );
+    pointer-events: none;
   }
   .notes {
-    font-size: 2rem;
-    line-height: 1.5;
-    padding-bottom: 60vh;
+    position: relative;
+    z-index: 1;
+    font-size: var(--font-size, 32px);
+    line-height: var(--line-height, 1.5);
     will-change: transform;
   }
   .notes :global(.para) {
     display: flex;
     gap: 0.5em;
-    min-height: 1.5em;
+    min-height: calc(var(--line-height, 1.5) * 1em);
     margin-bottom: 0.4em;
   }
   .notes :global(.text) {
     white-space: pre-wrap;
+  }
+  .dim {
+    position: absolute;
+    left: 0;
+    right: 0;
+    z-index: 2;
+    pointer-events: none;
+    background: color-mix(
+      in srgb,
+      var(--bg-color, #111111) var(--dim-amount, 50%),
+      transparent
+    );
+  }
+  .dim-top {
+    top: 0;
+    height: var(--band-top, 0px);
+  }
+  .dim-bottom {
+    top: calc(
+      var(--band-top, 0px) + var(--font-size, 32px) * var(--line-height, 1.5)
+    );
+    bottom: 0;
   }
 </style>

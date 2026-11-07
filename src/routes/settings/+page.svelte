@@ -1,0 +1,277 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import {
+    DEFAULTS,
+    FONT_CHOICES,
+    fontStack,
+    loadSettings,
+    saveSettings,
+  } from "$lib/settings";
+  import type { Settings } from "$lib/settings";
+  import "$lib/fonts.css";
+
+  let settings: Settings = { ...DEFAULTS };
+  let loaded = false;
+  let saveError = "";
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+
+  // Saves shortly after the last change, so dragging a slider does not
+  // write the file on every tiny movement.
+  function queueSave(value: Settings) {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      saveSettings(value)
+        .then(() => {
+          saveError = "";
+        })
+        .catch((error) => {
+          saveError = String(error);
+        });
+    }, 150);
+  }
+
+  // Save whenever any setting changes (once the saved ones have loaded).
+  $: if (loaded) queueSave(settings);
+
+  function resetAll() {
+    settings = { ...DEFAULTS };
+  }
+
+  onMount(() => {
+    loadSettings().then((value) => {
+      settings = value;
+      loaded = true;
+    });
+  });
+</script>
+
+<main>
+  <h1>Teleprompter settings</h1>
+  <p class="note">Changes apply to the teleprompter straight away.</p>
+  {#if saveError}
+    <p class="error">Could not save: {saveError}</p>
+  {/if}
+
+  <section>
+    <h2>Text</h2>
+    <label>
+      <span>Font</span>
+      <select bind:value={settings.fontFamily}>
+        {#each FONT_CHOICES as name}
+          <option value={name}>{name}</option>
+        {/each}
+      </select>
+    </label>
+    <label>
+      <span>Other installed font</span>
+      <input
+        type="text"
+        placeholder="Type a font name (optional)"
+        bind:value={settings.customFont}
+      />
+    </label>
+    <p class="sample" style="font-family: {fontStack(settings)}">
+      The quick brown fox jumps over the lazy dog. 0123456789
+    </p>
+    <label>
+      <span>Text size <em>{settings.fontSize}px</em></span>
+      <input type="range" min="16" max="120" step="1" bind:value={settings.fontSize} />
+    </label>
+    <label>
+      <span>Line spacing <em>{settings.lineHeight}</em></span>
+      <input type="range" min="1" max="2.5" step="0.05" bind:value={settings.lineHeight} />
+    </label>
+    <label>
+      <span>Side margins <em>{settings.marginX}px</em></span>
+      <input type="range" min="0" max="200" step="2" bind:value={settings.marginX} />
+    </label>
+    <label>
+      <span>Text colour</span>
+      <input type="color" bind:value={settings.textColor} />
+    </label>
+    <label>
+      <span>Background colour</span>
+      <input type="color" bind:value={settings.backgroundColor} />
+    </label>
+  </section>
+
+  <section>
+    <h2>Mirroring</h2>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.mirrorX} />
+      <span>Flip left and right</span>
+    </label>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.mirrorY} />
+      <span>Flip top and bottom</span>
+    </label>
+    <p class="note">Turn on both to turn everything upside down.</p>
+  </section>
+
+  <section>
+    <h2>Reading line</h2>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.bandEnabled} />
+      <span>Show a highlight band behind one line</span>
+    </label>
+    <label>
+      <span>Band position <em>{settings.bandPosition}% from the top</em></span>
+      <input type="range" min="0" max="90" step="1" bind:value={settings.bandPosition} />
+    </label>
+    <label>
+      <span>Band colour</span>
+      <input type="color" bind:value={settings.bandColor} />
+    </label>
+    <label>
+      <span>Band strength <em>{settings.bandOpacity}%</em></span>
+      <input type="range" min="0" max="100" step="1" bind:value={settings.bandOpacity} />
+    </label>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.dimOutside} />
+      <span>Dim the text above and below the line</span>
+    </label>
+    <label>
+      <span>Dimming <em>{settings.dimAmount}%</em></span>
+      <input type="range" min="0" max="95" step="1" bind:value={settings.dimAmount} />
+    </label>
+  </section>
+
+  <section>
+    <h2>Scrolling</h2>
+    <label>
+      <span>Starting speed <em>level {settings.defaultSpeed}</em></span>
+      <input type="range" min="1" max="30" step="1" bind:value={settings.defaultSpeed} />
+    </label>
+    <label>
+      <span>Nudge distance <em>{settings.nudge}px</em></span>
+      <input type="range" min="20" max="600" step="10" bind:value={settings.nudge} />
+    </label>
+    <label>
+      <span>Nudge smoothness <em>{settings.nudgeSmoothing}</em></span>
+      <input type="range" min="1" max="20" step="1" bind:value={settings.nudgeSmoothing} />
+    </label>
+    <p class="note">A lower smoothness number gives a softer, longer glide.</p>
+  </section>
+
+  <section>
+    <h2>Timer strip</h2>
+    <p class="note">
+      Shows a web page, such as an Ontime timer, in a strip at the top or
+      bottom. With no address, it just leaves an empty margin.
+    </p>
+    <label>
+      <span>Web address</span>
+      <input
+        type="text"
+        placeholder="http://localhost:4001/timer"
+        bind:value={settings.stripUrl}
+      />
+    </label>
+    <label>
+      <span>Position</span>
+      <select bind:value={settings.stripPosition}>
+        <option value="top">Top</option>
+        <option value="bottom">Bottom</option>
+      </select>
+    </label>
+    <label>
+      <span>Height <em>{settings.stripHeight === 0 ? "off" : settings.stripHeight + "px"}</em></span>
+      <input type="range" min="0" max="600" step="10" bind:value={settings.stripHeight} />
+    </label>
+  </section>
+
+  <section>
+    <h2>Window</h2>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.showBar} />
+      <span>Show the status line at the top</span>
+    </label>
+  </section>
+
+  <button class="reset" on:click={resetAll}>Reset everything to defaults</button>
+</main>
+
+<style>
+  :global(html),
+  :global(body) {
+    margin: 0;
+    background: #1c1c1e;
+    color: #eeeeee;
+    font-family: "Segoe UI", sans-serif;
+    font-size: 14px;
+  }
+  main {
+    max-width: 480px;
+    margin: 0 auto;
+    padding: 1rem 1.25rem 2rem;
+  }
+  h1 {
+    font-size: 1.3rem;
+    margin: 0 0 0.25rem;
+  }
+  h2 {
+    font-size: 1rem;
+    margin: 0 0 0.75rem;
+    color: #9ecbff;
+  }
+  section {
+    margin-top: 1.25rem;
+    padding-top: 1rem;
+    border-top: 1px solid #3a3a3c;
+  }
+  label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    margin-bottom: 0.8rem;
+  }
+  label.check {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.6rem;
+  }
+  em {
+    font-style: normal;
+    color: #aaaaaa;
+    margin-left: 0.4rem;
+  }
+  input[type="text"],
+  select {
+    padding: 0.4rem 0.5rem;
+    background: #2c2c2e;
+    color: inherit;
+    border: 1px solid #48484a;
+    border-radius: 4px;
+    font: inherit;
+  }
+  input[type="color"] {
+    width: 3rem;
+    height: 2rem;
+    padding: 0;
+    border: 1px solid #48484a;
+    background: none;
+  }
+  .note {
+    color: #9a9a9e;
+    margin: 0.25rem 0 0.75rem;
+  }
+  .error {
+    color: #ff8080;
+  }
+  .sample {
+    margin: 0 0 1rem;
+    padding: 0.6rem 0.8rem;
+    background: #111111;
+    border-radius: 4px;
+    font-size: 1.3rem;
+  }
+  .reset {
+    margin-top: 1.5rem;
+    padding: 0.5rem 0.9rem;
+    background: #2c2c2e;
+    color: inherit;
+    border: 1px solid #48484a;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+</style>
