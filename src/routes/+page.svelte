@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { listen } from "@tauri-apps/api/event";
 
   type Run = {
@@ -16,12 +16,70 @@
     runs: Run[];
   };
 
+  // ---- What is shown ----
   let status = "Waiting for PowerPoint...";
   let slide = 0;
   let total = 0;
   let mode = "";
   let notesHtml = "";
   let lastPayload = "";
+
+  // ---- Scrolling ----
+  const PIXELS_PER_LEVEL = 8; // speed level 1 = 8 pixels per second
+  const MIN_LEVEL = 1;
+  const MAX_LEVEL = 30;
+  const NUDGE = 120; // pixels moved by the up/down controls
+
+  let playing = false;
+  let level = 3;
+  let onTop = true;
+  let pos = 0; // how far the notes have been scrolled, in pixels
+
+  let viewport: HTMLDivElement;
+  let content: HTMLDivElement;
+
+  // Moves the notes to a position, keeping it within the text.
+  function setPos(value: number) {
+    if (!viewport || !content) return;
+    const max = Math.max(0, content.scrollHeight - viewport.clientHeight);
+    pos = Math.min(Math.max(value, 0), max);
+    content.style.transform = "translate3d(0," + -pos + "px,0)";
+  }
+
+  // Runs on every screen refresh and moves the text while playing.
+  let lastTime = 0;
+  let frameId = 0;
+  function frame(time: number) {
+    if (lastTime === 0) lastTime = time;
+    // Cap the step so the text never jumps after a pause in drawing.
+    const seconds = Math.min((time - lastTime) / 1000, 0.1);
+    lastTime = time;
+    if (playing) {
+      setPos(pos + level * PIXELS_PER_LEVEL * seconds);
+    }
+    frameId = requestAnimationFrame(frame);
+  }
+
+  // Handles commands from hotkeys (and later, the network remote).
+  function handleControl(event: { payload: string }) {
+    const command = event.payload;
+    if (command === "toggle") playing = !playing;
+    if (command === "faster") level = Math.min(MAX_LEVEL, level + 1);
+    if (command === "slower") level = Math.max(MIN_LEVEL, level - 1);
+    if (command === "up") setPos(pos - NUDGE);
+    if (command === "down") setPos(pos + NUDGE);
+    if (command === "top") setPos(0);
+  }
+
+  function onWheel(event: WheelEvent) {
+    setPos(pos + event.deltaY);
+  }
+
+  function onResize() {
+    setPos(pos);
+  }
+
+  // ---- Building the notes ----
 
   // Makes text safe to put inside HTML.
   function esc(s: string): string {
@@ -85,71 +143,126 @@
     return out.join("");
   }
 
-  onMount(() => {
-    const stop = listen<string>("bridge-event", (event) => {
-      // The bridge repeats itself every 2 seconds; ignore exact repeats.
-      if (event.payload === lastPayload) return;
-      lastPayload = event.payload;
+  // Handles messages from the PowerPoint bridge.
+  function handleBridge(event: { payload: string }) {
+    // The bridge repeats itself every 2 seconds; ignore exact repeats.
+    if (event.payload === lastPayload) return;
+    lastPayload = event.payload;
 
-      const data = JSON.parse(event.payload);
-      if (data.type === "slide") {
-        slide = data.slide;
-        total = data.total;
-        mode = data.mode;
+    const data = JSON.parse(event.payload);
+    if (data.type === "slide") {
+      // A new slide starts from the top. Editing notes on the same
+      // slide keeps your place.
+      const changed = data.slide !== slide || data.mode !== mode;
 
-        const rich: Paragraph[] = data.paragraphs ?? [];
-        const plain: string = data.notes ?? "";
+      slide = data.slide;
+      total = data.total;
+      mode = data.mode;
 
-        // Use the formatted notes if they have text, otherwise plain text.
-        let list = rich;
-        if (textLength(rich) === 0 && plain.length > 0) {
-          list = plainToParagraphs(plain);
-        }
-        notesHtml = toHtml(list);
+      const rich: Paragraph[] = data.paragraphs ?? [];
+      const plain: string = data.notes ?? "";
 
-        status = "";
-      } else if (data.type === "status") {
-        if (data.state === "no_powerpoint") {
-          status = "PowerPoint isn't running";
-        } else {
-          status = "No presentation open";
-        }
+      // Use the formatted notes if they have text, otherwise plain text.
+      let list = rich;
+      if (textLength(rich) === 0 && plain.length > 0) {
+        list = plainToParagraphs(plain);
       }
-    });
+      notesHtml = toHtml(list);
+      status = "";
+
+      // Wait for the new text to be drawn before measuring it.
+      tick().then(() => setPos(changed ? 0 : pos));
+    } else if (data.type === "status") {
+      if (data.state === "no_powerpoint") {
+        status = "PowerPoint isn't running";
+      } else {
+        status = "No presentation open";
+      }
+      notesHtml = "";
+      slide = 0;
+      mode = "";
+      tick().then(() => setPos(0));
+    }
+  }
+
+  onMount(() => {
+    const unlisteners = [
+      listen<string>("bridge-event", handleBridge),
+      listen<string>("control", handleControl),
+      listen<boolean>("ontop", (event) => {
+        onTop = event.payload;
+      }),
+    ];
+
+    viewport.addEventListener("wheel", onWheel, { passive: true });
+    window.addEventListener("resize", onResize);
+    frameId = requestAnimationFrame(frame);
+
     return () => {
-      stop.then((unlisten) => unlisten());
+      for (const unlisten of unlisteners) {
+        unlisten.then((fn) => fn());
+      }
+      viewport.removeEventListener("wheel", onWheel);
+      window.removeEventListener("resize", onResize);
+      cancelAnimationFrame(frameId);
     };
   });
 </script>
 
 <main>
-  {#if status}
-    <p class="status">{status}</p>
-  {:else}
-    <p class="status">
-      Slide {slide} of {total} &middot; {total - slide} left ({mode})
-    </p>
-    <div class="notes">{@html notesHtml}</div>
-  {/if}
+  <div class="bar">
+    {#if status}
+      <span>{status}</span>
+    {:else}
+      <span>
+        Slide {slide} of {total} &middot; {total - slide} left ({mode})
+      </span>
+    {/if}
+    <span>
+      {playing ? "Playing" : "Paused"} &middot; speed {level}
+      {#if onTop}&middot; on top{/if}
+    </span>
+  </div>
+
+  <div class="viewport" bind:this={viewport}>
+    <div class="notes" bind:this={content}>{@html notesHtml}</div>
+  </div>
 </main>
 
 <style>
+  :global(html),
   :global(body) {
+    height: 100%;
     margin: 0;
+    overflow: hidden;
     background: #111;
     color: #fff;
     font-family: sans-serif;
   }
   main {
-    padding: 1.5rem;
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
   }
-  .status {
+  .bar {
+    flex: none;
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.6rem 1.5rem;
+    font-size: 0.9rem;
     opacity: 0.6;
-    font-size: 1rem;
+  }
+  .viewport {
+    flex: 1;
+    overflow: hidden;
+    padding: 0 1.5rem;
   }
   .notes {
     font-size: 2rem;
     line-height: 1.5;
+    padding-bottom: 60vh;
+    will-change: transform;
   }
   .notes :global(.para) {
     display: flex;
