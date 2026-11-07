@@ -14,7 +14,9 @@ export type Settings = {
   fontSize: number; // pixels
   lineHeight: number; // multiple of the font size
   textColor: string;
+  textOpacity: number; // percent (0-100)
   backgroundColor: string;
+  backgroundOpacity: number; // percent (0-100)
   marginX: number; // pixels left and right of the text
 
   // Mirroring
@@ -26,6 +28,7 @@ export type Settings = {
   bandPosition: number; // how far down the window the line sits, in percent
   bandColor: string;
   bandOpacity: number; // percent
+  bandHeightScale: number; // scale factor multiplier for highlight band thickness (e.g. 1.0 to 3.0)
   dimOutside: boolean; // dim the text above and below the band
   dimAmount: number; // percent
 
@@ -39,8 +42,9 @@ export type Settings = {
 
   // Timer strip (for example an Ontime timer page)
   stripUrl: string;
-  stripPosition: "top" | "bottom";
+  stripPosition: "top" | "bottom" | "background";
   stripHeight: number; // pixels; 0 hides the strip
+  stripScale: number; // zoom scale percentage for the iframe content to prevent cutoffs (50% to 200%)
 };
 
 export const DEFAULTS: Settings = {
@@ -49,7 +53,9 @@ export const DEFAULTS: Settings = {
   fontSize: 32,
   lineHeight: 1.5,
   textColor: "#ffffff",
+  textOpacity: 100,
   backgroundColor: "#111111",
+  backgroundOpacity: 100,
   marginX: 24,
 
   mirrorX: false,
@@ -59,6 +65,7 @@ export const DEFAULTS: Settings = {
   bandPosition: 30,
   bandColor: "#3a3a3a",
   bandOpacity: 100,
+  bandHeightScale: 1.0,
   dimOutside: false,
   dimAmount: 50,
 
@@ -71,6 +78,7 @@ export const DEFAULTS: Settings = {
   stripUrl: "",
   stripPosition: "top",
   stripHeight: 0,
+  stripScale: 100,
 };
 
 // Fonts offered in the list. OpenDyslexic is bundled with the app (see

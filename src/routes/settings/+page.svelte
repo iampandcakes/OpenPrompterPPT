@@ -70,12 +70,16 @@
         bind:value={settings.customFont}
       />
     </label>
-    <p class="sample" style="font-family: {fontStack(settings)}">
+    <p class="sample" style="font-family: {fontStack(settings)}; color: {settings.textColor}; opacity: {settings.textOpacity / 100}">
       The quick brown fox jumps over the lazy dog. 0123456789
     </p>
     <label>
       <span>Text size <em>{settings.fontSize}px</em></span>
       <input type="range" min="16" max="120" step="1" bind:value={settings.fontSize} />
+    </label>
+    <label>
+      <span>Text opacity <em>{settings.textOpacity}%</em></span>
+      <input type="range" min="10" max="100" step="1" bind:value={settings.textOpacity} />
     </label>
     <label>
       <span>Line spacing <em>{settings.lineHeight}</em></span>
@@ -92,6 +96,10 @@
     <label>
       <span>Background colour</span>
       <input type="color" bind:value={settings.backgroundColor} />
+    </label>
+    <label>
+      <span>Background window opacity <em>{settings.backgroundOpacity}%</em></span>
+      <input type="range" min="0" max="100" step="1" bind:value={settings.backgroundOpacity} />
     </label>
   </section>
 
@@ -126,6 +134,10 @@
       <span>Band strength <em>{settings.bandOpacity}%</em></span>
       <input type="range" min="0" max="100" step="1" bind:value={settings.bandOpacity} />
     </label>
+    <label>
+      <span>Band height scale <em>{settings.bandHeightScale.toFixed(2)}x</em></span>
+      <input type="range" min="0.8" max="3.0" step="0.05" bind:value={settings.bandHeightScale} />
+    </label>
     <label class="check">
       <input type="checkbox" bind:checked={settings.dimOutside} />
       <span>Dim the text above and below the line</span>
@@ -156,8 +168,8 @@
   <section>
     <h2>Timer strip</h2>
     <p class="note">
-      Shows a web page, such as an Ontime timer, in a strip at the top or
-      bottom. With no address, it just leaves an empty margin.
+      Shows a web page, such as an Ontime timer, in a strip at the top,
+      bottom, or scaled as a background layer behind the text.
     </p>
     <label>
       <span>Web address</span>
@@ -168,16 +180,22 @@
       />
     </label>
     <label>
-      <span>Position</span>
+      <span>Position / Mode</span>
       <select bind:value={settings.stripPosition}>
-        <option value="top">Top</option>
-        <option value="bottom">Bottom</option>
+        <option value="top">Top Strip</option>
+        <option value="bottom">Bottom Strip</option>
+        <option value="background">Background Layer (Behind Text)</option>
       </select>
     </label>
     <label>
       <span>Height <em>{settings.stripHeight === 0 ? "off" : settings.stripHeight + "px"}</em></span>
       <input type="range" min="0" max="600" step="10" bind:value={settings.stripHeight} />
     </label>
+    <label>
+      <span>Timer Scale / Zoom <em>{settings.stripScale}%</em></span>
+      <input type="range" min="50" max="200" step="5" bind:value={settings.stripScale} />
+    </label>
+    <p class="note">Adjust scale if Ontime gets cut off or clipped by dimensions.</p>
   </section>
 
   <section>

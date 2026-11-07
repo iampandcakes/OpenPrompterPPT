@@ -83,11 +83,16 @@
     root.setProperty("--font-size", next.fontSize + "px");
     root.setProperty("--line-height", String(next.lineHeight));
     root.setProperty("--text-color", next.textColor);
+    root.setProperty("--text-opacity", String(next.textOpacity / 100));
     root.setProperty("--bg-color", next.backgroundColor);
+    root.setProperty("--bg-opacity", String(next.backgroundOpacity / 100));
     root.setProperty("--margin-x", next.marginX + "px");
     root.setProperty("--band-color", next.bandColor);
     root.setProperty("--band-opacity", next.bandOpacity + "%");
+    root.setProperty("--band-scale", String(next.bandHeightScale));
     root.setProperty("--dim-amount", next.dimAmount + "%");
+    root.setProperty("--strip-scale", String(next.stripScale / 100));
+    root.setProperty("--strip-scale-inv", String(100 / next.stripScale));
 
     // Wait for the page to update, then measure the text again.
     tick().then(layout);
@@ -109,40 +114,15 @@
         setPos(pos + pending);
         pending = 0;
       } else {
-        // Cover a share of the remaining distance each frame, so the
-        // text glides in and settles gently.
         const step = pending * (1 - Math.exp(-seconds * s.nudgeSmoothing));
         const before = pos;
         setPos(pos + step);
         const moved = pos - before;
         pending -= moved;
-        // Reached the top or bottom of the notes: nothing left to do.
         if (Math.abs(moved) < Math.abs(step) * 0.5) pending = 0;
       }
     }
     frameId = requestAnimationFrame(frame);
-  }
-
-  // Handles commands from hotkeys and OSC (and later, the browser remote).
-  function handleControl(event: { payload: string }) {
-    const command = event.payload;
-    if (command === "toggle") playing = !playing;
-    if (command === "play") playing = true;
-    if (command === "pause") playing = false;
-    if (command.startsWith("speed:")) {
-      const value = parseInt(command.substring(6), 10);
-      if (!isNaN(value)) {
-        level = Math.min(MAX_LEVEL, Math.max(MIN_LEVEL, value));
-      }
-    }
-    if (command === "faster") level = Math.min(MAX_LEVEL, level + 1);
-    if (command === "slower") level = Math.max(MIN_LEVEL, level - 1);
-    if (command === "up") pending -= s.nudge;
-    if (command === "down") pending += s.nudge;
-    if (command === "top") {
-      pending = 0;
-      setPos(0);
-    }
   }
 
   function onWheel(event: WheelEvent) {
@@ -157,9 +137,6 @@
     invoke("open_settings_window");
   }
 
-  // ---- Building the notes ----
-
-  // Makes text safe to put inside HTML.
   function esc(text: string): string {
     return text
       .replace(/&/g, "&amp;")
@@ -167,7 +144,6 @@
       .replace(/>/g, "&gt;");
   }
 
-  // Turns a run's formatting flags into CSS.
   function runStyle(r: Run): string {
     let style = "";
     if (r.b) style += "font-weight: bold;";
@@ -181,7 +157,6 @@
     return style;
   }
 
-  // Counts the characters of text across all paragraphs.
   function textLength(list: Paragraph[]): number {
     let n = 0;
     for (const p of list) {
@@ -192,7 +167,6 @@
     return n;
   }
 
-  // Plain text turned into paragraphs with no formatting.
   function plainToParagraphs(text: string): Paragraph[] {
     const out: Paragraph[] = [];
     for (const line of text.split("\n")) {
@@ -203,7 +177,6 @@
     return out;
   }
 
-  // Builds the notes as HTML, one block per paragraph.
   function toHtml(list: Paragraph[]): string {
     const out: string[] = [];
     for (const p of list) {
@@ -221,16 +194,12 @@
     return out.join("");
   }
 
-  // Handles messages from the PowerPoint bridge.
   function handleBridge(event: { payload: string }) {
-    // The bridge repeats itself every 2 seconds; ignore exact repeats.
     if (event.payload === lastPayload) return;
     lastPayload = event.payload;
 
     const data = JSON.parse(event.payload);
     if (data.type === "slide") {
-      // A new slide starts from the top. Editing notes on the same
-      // slide keeps your place.
       const changed = data.slide !== slide || data.mode !== mode;
       if (changed) pending = 0;
 
@@ -241,7 +210,6 @@
       const rich: Paragraph[] = data.paragraphs ?? [];
       const plain: string = data.notes ?? "";
 
-      // Use the formatted notes if they have text, otherwise plain text.
       let list = rich;
       if (textLength(rich) === 0 && plain.length > 0) {
         list = plainToParagraphs(plain);
@@ -249,7 +217,6 @@
       notesHtml = toHtml(list);
       status = "";
 
-      // Wait for the new text to be drawn before measuring it.
       tick().then(() => setPos(changed ? 0 : pos));
     } else if (data.type === "status") {
       if (data.state === "no_powerpoint") {
@@ -292,6 +259,27 @@
       cancelAnimationFrame(frameId);
     };
   });
+
+  function handleControl(event: { payload: string }) {
+    const command = event.payload;
+    if (command === "toggle") playing = !playing;
+    if (command === "play") playing = true;
+    if (command === "pause") playing = false;
+    if (command.startsWith("speed:")) {
+      const value = parseInt(command.substring(6), 10);
+      if (!isNaN(value)) {
+        level = Math.min(MAX_LEVEL, Math.max(MIN_LEVEL, value));
+      }
+    }
+    if (command === "faster") level = Math.min(MAX_LEVEL, level + 1);
+    if (command === "slower") level = Math.max(MIN_LEVEL, level - 1);
+    if (command === "up") pending -= s.nudge;
+    if (command === "down") pending += s.nudge;
+    if (command === "top") {
+      pending = 0;
+      setPos(0);
+    }
+  }
 </script>
 
 <main
@@ -316,19 +304,29 @@
     </div>
   {/if}
 
-  {#if s.stripHeight > 0}
+  {#if s.stripHeight > 0 && s.stripPosition !== "background"}
     <div
       class="strip"
       class:bottom={s.stripPosition === "bottom"}
       style="height: {s.stripHeight}px"
     >
       {#if s.stripUrl}
-        <iframe title="Timer" src={s.stripUrl}></iframe>
+        <div class="iframe-wrapper">
+          <iframe title="Timer" src={s.stripUrl}></iframe>
+        </div>
       {/if}
     </div>
   {/if}
 
   <div class="viewport" bind:this={viewport}>
+    {#if s.stripHeight > 0 && s.stripPosition === "background" && s.stripUrl}
+      <div class="strip-bg">
+        <div class="iframe-wrapper">
+          <iframe title="Timer Background" src={s.stripUrl}></iframe>
+        </div>
+      </div>
+    {/if}
+
     {#if s.bandEnabled}
       <div class="band"></div>
     {/if}
@@ -346,14 +344,14 @@
     height: 100%;
     margin: 0;
     overflow: hidden;
-    background: var(--bg-color, #111111);
-    color: var(--text-color, #ffffff);
-    font-family: var(--font-family, sans-serif);
+    background: transparent;
   }
   .stage {
     display: flex;
     flex-direction: column;
     height: 100vh;
+    background-color: var(--bg-color, #111111);
+    opacity: var(--bg-opacity, 1);
   }
   .bar {
     order: 0;
@@ -364,7 +362,7 @@
     padding: 0.6rem 1.5rem;
     font-family: sans-serif;
     font-size: 0.9rem;
-    opacity: 0.6;
+    opacity: 0.8;
   }
   .link {
     background: none;
@@ -379,11 +377,26 @@
     order: 1;
     flex: none;
     overflow: hidden;
+    position: relative;
   }
   .strip.bottom {
     order: 3;
   }
-  .strip iframe {
+  .strip-bg {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    opacity: 0.35;
+    overflow: hidden;
+  }
+  .iframe-wrapper {
+    width: calc(var(--strip-scale-inv, 1) * 100%);
+    height: calc(var(--strip-scale-inv, 1) * 100%);
+    transform: scale(var(--strip-scale, 1));
+    transform-origin: top left;
+  }
+  .strip iframe, .strip-bg iframe {
     width: 100%;
     height: 100%;
     border: 0;
@@ -399,20 +412,24 @@
     position: absolute;
     left: 0;
     right: 0;
-    top: var(--band-top, 0px);
-    height: calc(var(--font-size, 32px) * var(--line-height, 1.5));
+    top: calc(var(--band-top, 0px) - (((var(--font-size, 32px) * var(--line-height, 1.5)) * (var(--band-scale, 1) - 1)) / 2));
+    height: calc((var(--font-size, 32px) * var(--line-height, 1.5)) * var(--band-scale, 1));
     background: color-mix(
       in srgb,
       var(--band-color, #3a3a3a) var(--band-opacity, 100%),
       transparent
     );
     pointer-events: none;
+    z-index: 1;
   }
   .notes {
     position: relative;
-    z-index: 1;
+    z-index: 2;
+    font-family: var(--font-family, sans-serif);
     font-size: var(--font-size, 32px);
     line-height: var(--line-height, 1.5);
+    color: var(--text-color, #ffffff);
+    opacity: var(--text-opacity, 1);
     will-change: transform;
   }
   .notes :global(.para) {
@@ -428,7 +445,7 @@
     position: absolute;
     left: 0;
     right: 0;
-    z-index: 2;
+    z-index: 3;
     pointer-events: none;
     background: color-mix(
       in srgb,
