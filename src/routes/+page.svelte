@@ -28,8 +28,8 @@
   const PIXELS_PER_LEVEL = 8; // speed level 1 = 8 pixels per second
   const MIN_LEVEL = 1;
   const MAX_LEVEL = 30;
-  const NUDGE = 160; // pixels moved by the up/down controls
-  const NUDGE_SMOOTHING = 6; // higher = snappier nudges, lower = softer
+  const NUDGE = 120; // pixels moved by the up/down controls
+  const NUDGE_SMOOTHING = 10; // higher = snappier nudges, lower = softer
 
   let playing = false;
   let level = 3;
