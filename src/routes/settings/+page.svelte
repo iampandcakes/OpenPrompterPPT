@@ -8,15 +8,15 @@
     saveSettings,
   } from "$lib/settings";
   import type { Settings } from "$lib/settings";
-  import "$lib/fonts.css";
+  import { loadFolderFonts } from "$lib/fonts";
 
   let settings: Settings = { ...DEFAULTS };
   let loaded = false;
   let saveError = "";
+  let folderFonts: string[] = [];
+  let fontFolders: string[] = [];
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
 
-  // Saves shortly after the last change, so dragging a slider does not
-  // write the file on every tiny movement.
   function queueSave(value: Settings) {
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
@@ -30,7 +30,6 @@
     }, 150);
   }
 
-  // Save whenever any setting changes (once the saved ones have loaded).
   $: if (loaded) queueSave(settings);
 
   function resetAll() {
@@ -41,6 +40,10 @@
     loadSettings().then((value) => {
       settings = value;
       loaded = true;
+    });
+    loadFolderFonts().then((result) => {
+      folderFonts = result.families;
+      fontFolders = result.folders;
     });
   });
 </script>
@@ -57,9 +60,18 @@
     <label>
       <span>Font</span>
       <select bind:value={settings.fontFamily}>
-        {#each FONT_CHOICES as name}
-          <option value={name}>{name}</option>
-        {/each}
+        {#if folderFonts.length > 0}
+          <optgroup label="From your fonts folder">
+            {#each folderFonts as name}
+              <option value={name}>{name}</option>
+            {/each}
+          </optgroup>
+        {/if}
+        <optgroup label="Built into Windows">
+          {#each FONT_CHOICES as name}
+            <option value={name}>{name}</option>
+          {/each}
+        </optgroup>
       </select>
     </label>
     <label>
@@ -70,6 +82,13 @@
         bind:value={settings.customFont}
       />
     </label>
+    <p class="note">
+      To add fonts, put .woff2, .woff, .otf or .ttf files in a fonts folder
+      (subfolders are fine) and restart the app. Looked for in:
+      {#each fontFolders as folder}
+        <code>{folder}</code>
+      {/each}
+    </p>
     <p class="sample" style="font-family: {fontStack(settings)}; color: {settings.textColor}; opacity: {settings.textOpacity / 100}">
       The quick brown fox jumps over the lazy dog. 0123456789
     </p>
@@ -125,6 +144,10 @@
     <label>
       <span>Band position <em>{settings.bandPosition}% from the top</em></span>
       <input type="range" min="0" max="90" step="1" bind:value={settings.bandPosition} />
+    </label>
+    <label>
+      <span>Band width <em>{settings.bandWidth}% of the window</em></span>
+      <input type="range" min="10" max="100" step="1" bind:value={settings.bandWidth} />
     </label>
     <label>
       <span>Band colour</span>
@@ -193,7 +216,7 @@
     </label>
     <label>
       <span>Timer Scale / Zoom <em>{settings.stripScale}%</em></span>
-      <input type="range" min="50" max="200" step="5" bind:value={settings.stripScale} />
+      <input type="range" min="10" max="200" step="5" bind:value={settings.stripScale} />
     </label>
     <p class="note">Adjust scale if Ontime gets cut off or clipped by dimensions.</p>
   </section>
@@ -275,6 +298,12 @@
   }
   .error {
     color: #ff8080;
+  }
+  code {
+    display: block;
+    margin-top: 0.2rem;
+    color: #c8c8cc;
+    word-break: break-all;
   }
   .sample {
     margin: 0 0 1rem;

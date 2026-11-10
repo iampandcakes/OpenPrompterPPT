@@ -28,7 +28,8 @@ export type Settings = {
   bandPosition: number; // how far down the window the line sits, in percent
   bandColor: string;
   bandOpacity: number; // percent
-  bandHeightScale: number; // scale factor multiplier for highlight band thickness (e.g. 1.0 to 3.0)
+  bandWidth: number; // percent of the window width, centred
+  bandHeightScale: number; // scale factor multiplier for highlight band thickness
   dimOutside: boolean; // dim the text above and below the band
   dimAmount: number; // percent
 
@@ -44,7 +45,7 @@ export type Settings = {
   stripUrl: string;
   stripPosition: "top" | "bottom" | "background";
   stripHeight: number; // pixels; 0 hides the strip
-  stripScale: number; // zoom scale percentage for the iframe content to prevent cutoffs (50% to 200%)
+  stripScale: number; // zoom scale percentage for the iframe content (10% to 200%)
 };
 
 export const DEFAULTS: Settings = {
@@ -65,6 +66,7 @@ export const DEFAULTS: Settings = {
   bandPosition: 30,
   bandColor: "#3a3a3a",
   bandOpacity: 100,
+  bandWidth: 100,
   bandHeightScale: 1.0,
   dimOutside: false,
   dimAmount: 50,
@@ -81,10 +83,9 @@ export const DEFAULTS: Settings = {
   stripScale: 100,
 };
 
-// Fonts offered in the list. OpenDyslexic is bundled with the app (see
-// src/lib/fonts.css); the others are common fonts that come with Windows.
+// Common fonts that come with Windows. Fonts you add to the "fonts" folder
+// (see src/lib/fonts.ts) are listed separately, above these.
 export const FONT_CHOICES: string[] = [
-  "OpenDyslexic",
   "Segoe UI",
   "Arial",
   "Verdana",
@@ -94,7 +95,6 @@ export const FONT_CHOICES: string[] = [
   "Consolas",
 ];
 
-// Fills in anything missing from saved settings with the defaults.
 export function mergeSettings(saved: unknown): Settings {
   const merged: Settings = { ...DEFAULTS };
   if (saved && typeof saved === "object") {
@@ -103,10 +103,8 @@ export function mergeSettings(saved: unknown): Settings {
   return merged;
 }
 
-// The CSS font-family to use, based on the font settings.
 export function fontStack(s: Settings): string {
   const chosen = s.customFont.trim() || s.fontFamily;
-  // Remove characters that could break the CSS.
   const name = chosen.replace(/["';{}]/g, "").trim();
   if (name.includes(",")) return name;
   return '"' + name + '", sans-serif';

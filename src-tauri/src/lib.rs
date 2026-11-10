@@ -1,5 +1,5 @@
 use std::net::UdpSocket;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -86,6 +86,104 @@ fn open_settings(app: &AppHandle) {
 #[tauri::command]
 fn open_settings_window(app: AppHandle) {
     open_settings(&app);
+}
+
+// ---------------------------------------------------------------------
+// Fonts
+//
+// Fonts are loaded from "fonts" folders, so you can add one by dropping
+// its file in. The page asks for the list (list_fonts) and then reads
+// each file (read_font). The folders are:
+//   - while developing: the "fonts" folder in the project folder
+//   - next to the program: a "fonts" folder beside the .exe
+//   - for your user: a "fonts" folder in the app's config folder
+// ---------------------------------------------------------------------
+
+const FONT_EXTENSIONS: [&str; 4] = ["woff2", "woff", "otf", "ttf"];
+
+fn font_dirs(app: &AppHandle) -> Vec<PathBuf> {
+    let mut folders: Vec<PathBuf> = Vec::new();
+
+    // Only in development builds: the project's own "fonts" folder.
+    #[cfg(debug_assertions)]
+    {
+        if let Some(project) = Path::new(env!("CARGO_MANIFEST_DIR")).parent() {
+            folders.push(project.join("fonts"));
+        }
+    }
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(beside_exe) = exe.parent() {
+            folders.push(beside_exe.join("fonts"));
+        }
+    }
+    if let Ok(config) = app.path().app_config_dir() {
+        folders.push(config.join("fonts"));
+    }
+    folders
+}
+
+fn is_font_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| FONT_EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+        .unwrap_or(false)
+}
+
+// Adds every font file inside a folder, including subfolders.
+fn collect_fonts(folder: &Path, depth: u32, found: &mut Vec<PathBuf>) {
+    if depth > 5 {
+        return;
+    }
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_fonts(&path, depth + 1, found);
+        } else if is_font_file(&path) {
+            found.push(path);
+        }
+    }
+}
+
+#[tauri::command]
+fn list_fonts(app: AppHandle) -> serde_json::Value {
+    let folders = font_dirs(&app);
+    let mut files: Vec<PathBuf> = Vec::new();
+    for folder in &folders {
+        collect_fonts(folder, 0, &mut files);
+    }
+    let folder_names: Vec<String> = folders
+        .iter()
+        .map(|f| f.to_string_lossy().to_string())
+        .collect();
+    let file_names: Vec<String> = files
+        .iter()
+        .map(|f| f.to_string_lossy().to_string())
+        .collect();
+    serde_json::json!({ "folders": folder_names, "files": file_names })
+}
+
+// Sends one font file to the page. It only reads font files that are
+// inside one of the fonts folders.
+#[tauri::command]
+fn read_font(app: AppHandle, path: String) -> Result<tauri::ipc::Response, String> {
+    let requested = std::fs::canonicalize(&path).map_err(|e| e.to_string())?;
+    if !is_font_file(&requested) {
+        return Err("that is not a font file".to_string());
+    }
+    let inside_fonts_folder = font_dirs(&app)
+        .iter()
+        .filter_map(|folder| std::fs::canonicalize(folder).ok())
+        .any(|folder| requested.starts_with(&folder));
+    if !inside_fonts_folder {
+        return Err("that file is not in a fonts folder".to_string());
+    }
+    let bytes = std::fs::read(&requested).map_err(|e| e.to_string())?;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 // ---------------------------------------------------------------------
@@ -331,7 +429,9 @@ pub fn run() {
             greet,
             get_settings,
             save_settings,
-            open_settings_window
+            open_settings_window,
+            list_fonts,
+            read_font
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

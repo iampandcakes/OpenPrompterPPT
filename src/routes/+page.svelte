@@ -9,7 +9,7 @@
     mergeSettings,
   } from "$lib/settings";
   import type { Settings } from "$lib/settings";
-  import "$lib/fonts.css";
+  import { loadFolderFonts } from "$lib/fonts";
 
   type Run = {
     t: string;
@@ -25,10 +25,8 @@
     runs: Run[];
   };
 
-  // ---- Settings (loaded from the settings file) ----
   let s: Settings = { ...DEFAULTS };
 
-  // ---- What is shown ----
   let status = "Waiting for PowerPoint...";
   let slide = 0;
   let total = 0;
@@ -36,21 +34,19 @@
   let notesHtml = "";
   let lastPayload = "";
 
-  // ---- Scrolling ----
-  const PIXELS_PER_LEVEL = 8; // speed level 1 = 8 pixels per second
+  const PIXELS_PER_LEVEL = 8;
   const MIN_LEVEL = 1;
   const MAX_LEVEL = 30;
 
   let playing = false;
   let level = DEFAULTS.defaultSpeed;
   let onTop = true;
-  let pos = 0; // how far the notes have been scrolled, in pixels
-  let pending = 0; // nudge distance still to travel, in pixels
+  let pos = 0;
+  let pending = 0;
 
   let viewport: HTMLDivElement;
   let content: HTMLDivElement;
 
-  // Moves the notes to a position, keeping it within the text.
   function setPos(value: number) {
     if (!viewport || !content) return;
     const max = Math.max(0, content.scrollHeight - viewport.clientHeight);
@@ -58,8 +54,6 @@
     content.style.transform = "translate3d(0," + -pos + "px,0)";
   }
 
-  // Works out where the reading line sits and leaves room above and
-  // below the notes so the first and last lines can reach it.
   function layout() {
     if (!viewport || !content) return;
     const height = viewport.clientHeight;
@@ -70,7 +64,6 @@
     setPos(pos);
   }
 
-  // Applies a new set of settings to the page.
   function applySettings(next: Settings) {
     const speedChanged = next.defaultSpeed !== s.defaultSpeed;
     s = next;
@@ -89,21 +82,19 @@
     root.setProperty("--margin-x", next.marginX + "px");
     root.setProperty("--band-color", next.bandColor);
     root.setProperty("--band-opacity", next.bandOpacity + "%");
+    root.setProperty("--band-width", next.bandWidth + "%");
     root.setProperty("--band-scale", String(next.bandHeightScale));
     root.setProperty("--dim-amount", next.dimAmount + "%");
     root.setProperty("--strip-scale", String(next.stripScale / 100));
     root.setProperty("--strip-scale-inv", String(100 / next.stripScale));
 
-    // Wait for the page to update, then measure the text again.
     tick().then(layout);
   }
 
-  // Runs on every screen refresh and moves the text while playing.
   let lastTime = 0;
   let frameId = 0;
   function frame(time: number) {
     if (lastTime === 0) lastTime = time;
-    // Cap the step so the text never jumps after a pause in drawing.
     const seconds = Math.min((time - lastTime) / 1000, 0.1);
     lastTime = time;
     if (playing) {
@@ -234,6 +225,9 @@
 
   onMount(() => {
     loadSettings().then(applySettings);
+    // Fonts from the "fonts" folder change the size of the text, so
+    // measure again once they have loaded.
+    loadFolderFonts().then(() => layout());
 
     const unlisteners = [
       listen<string>("bridge-event", handleBridge),
@@ -350,8 +344,11 @@
     display: flex;
     flex-direction: column;
     height: 100vh;
-    background-color: var(--bg-color, #111111);
-    opacity: var(--bg-opacity, 1);
+    background-color: color-mix(
+      in srgb,
+      var(--bg-color, #111111) calc(var(--bg-opacity, 1) * 100%),
+      transparent
+    );
   }
   .bar {
     order: 0;
@@ -410,8 +407,9 @@
   }
   .band {
     position: absolute;
-    left: 0;
-    right: 0;
+    left: 50%;
+    width: var(--band-width, 100%);
+    transform: translateX(-50%);
     top: calc(var(--band-top, 0px) - (((var(--font-size, 32px) * var(--line-height, 1.5)) * (var(--band-scale, 1) - 1)) / 2));
     height: calc((var(--font-size, 32px) * var(--line-height, 1.5)) * var(--band-scale, 1));
     background: color-mix(
