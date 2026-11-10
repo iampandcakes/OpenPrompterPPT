@@ -359,7 +359,8 @@
     padding: 0.6rem 1.5rem;
     font-family: sans-serif;
     font-size: 0.9rem;
-    opacity: 0.8;
+    opacity: 1;
+    color: #999999;
   }
   .link {
     background: none;
