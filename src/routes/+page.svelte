@@ -27,6 +27,11 @@
 
   let s: Settings = { ...DEFAULTS };
 
+  // Ctrl+Alt+H hides or shows the top bar. null means "follow the setting".
+  let barOverride: boolean | null = null;
+  let barShown = true;
+  $: barShown = barOverride ?? s.showBar;
+
   let status = "Waiting for PowerPoint...";
   let slide = 0;
   let total = 0;
@@ -66,6 +71,8 @@
 
   function applySettings(next: Settings) {
     const speedChanged = next.defaultSpeed !== s.defaultSpeed;
+    // Changing the top bar setting takes over from the hotkey.
+    if (next.showBar !== s.showBar) barOverride = null;
     s = next;
     if (speedChanged) {
       level = Math.min(MAX_LEVEL, Math.max(MIN_LEVEL, Math.round(s.defaultSpeed)));
@@ -79,7 +86,8 @@
     root.setProperty("--text-opacity", String(next.textOpacity / 100));
     root.setProperty("--bg-color", next.backgroundColor);
     root.setProperty("--bg-opacity", String(next.backgroundOpacity / 100));
-    root.setProperty("--margin-x", next.marginX + "px");
+    root.setProperty("--margin-left", next.marginLeft + "px");
+    root.setProperty("--margin-right", next.marginRight + "px");
     root.setProperty("--band-color", next.bandColor);
     root.setProperty("--band-opacity", next.bandOpacity + "%");
     root.setProperty("--band-width", next.bandWidth + "%");
@@ -122,6 +130,11 @@
 
   function onResize() {
     layout();
+  }
+
+  // "edit" becomes "Edit", "show" becomes "Show".
+  function capitalise(text: string): string {
+    return text.charAt(0).toUpperCase() + text.slice(1);
   }
 
   function openSettings() {
@@ -273,6 +286,11 @@
       pending = 0;
       setPos(0);
     }
+    if (command === "bar") {
+      barOverride = !(barOverride ?? s.showBar);
+      // The notes area changes height, so measure it again.
+      tick().then(layout);
+    }
   }
 </script>
 
@@ -280,25 +298,27 @@
   class="stage"
   style="transform: scale({s.mirrorX ? -1 : 1}, {s.mirrorY ? -1 : 1})"
 >
-  {#if s.showBar}
+  {#if barShown}
     <div class="bar">
       {#if status}
         <span>{status}</span>
       {:else}
         <span>
-          Slide {slide} of {total} &middot;&ensp; {total - slide} Slides Left &middot;&ensp; {mode} mode
+          Slide {slide} of {total} &middot;&ensp; {total - slide} Slides Left &middot;&ensp; {capitalise(mode)} mode
         </span>
       {/if}
       <span>
         {playing ? "Playing" : "Paused"} &middot;&ensp; Speed {level}
         {#if onTop}&middot;&ensp; On-Top{/if}
         &middot;&ensp;
-        <button class="link" on:click={openSettings}>Settings</button>
+        <button class="link" on:click={openSettings}>Settings</button> 
+       
+
       </span>
     </div>
   {/if}
 
-  {#if s.stripHeight > 0 && s.stripPosition !== "background"}
+  {#if s.stripEnabled && s.stripHeight > 0 && s.stripPosition !== "background"}
     <div
       class="strip"
       class:bottom={s.stripPosition === "bottom"}
@@ -313,7 +333,7 @@
   {/if}
 
   <div class="viewport" bind:this={viewport}>
-    {#if s.stripHeight > 0 && s.stripPosition === "background" && s.stripUrl}
+    {#if s.stripEnabled && s.stripHeight > 0 && s.stripPosition === "background" && s.stripUrl}
       <div class="strip-bg">
         <div class="iframe-wrapper">
           <iframe title="Timer Background" src={s.stripUrl}></iframe>
@@ -365,11 +385,21 @@
   .link {
     background: none;
     border: none;
-    padding: 0;
+    /* The padding gives the hover box room. The negative margin cancels it
+       out, so the word itself does not move. */
+    padding: 0.15rem 0.6rem;
+    margin: -0.15rem -0.6rem;
+    border-radius: 999px;
     color: inherit;
     font: inherit;
     text-decoration: underline;
     cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease;
+  }
+  .link:hover {
+    background: #3a3a3a;
+    color: #ffffff;
+    text-decoration: none;
   }
   .strip {
     order: 1;
@@ -404,7 +434,7 @@
     flex: 1;
     position: relative;
     overflow: hidden;
-    padding: 0 var(--margin-x, 24px);
+    padding: 0 var(--margin-right, 24px) 0 var(--margin-left, 24px);
   }
   .band {
     position: absolute;

@@ -17,11 +17,13 @@ export type Settings = {
   textOpacity: number; // percent (0-100)
   backgroundColor: string;
   backgroundOpacity: number; // percent (0-100)
-  marginX: number; // pixels left and right of the text
+  marginLeft: number; // pixels left of the text
+  marginRight: number; // pixels right of the text
 
   // Mirroring
   mirrorX: boolean; // flip left and right
   mirrorY: boolean; // flip top and bottom
+  mirrorSettingsWindow: boolean; // flip the settings window the same way
 
   // Reading line
   bandEnabled: boolean; // show a highlight band behind one line
@@ -40,8 +42,10 @@ export type Settings = {
 
   // Window
   showBar: boolean; // the status line at the top
+  settingsOnTop: boolean; // keep the settings window on top
 
   // Timer strip (for example an Ontime timer page)
+  stripEnabled: boolean; // turns the strip on or off without losing its address
   stripUrl: string;
   stripPosition: "top" | "bottom" | "background";
   stripHeight: number; // pixels; 0 hides the strip
@@ -57,10 +61,12 @@ export const DEFAULTS: Settings = {
   textOpacity: 100,
   backgroundColor: "#111111",
   backgroundOpacity: 100,
-  marginX: 24,
+  marginLeft: 24,
+  marginRight: 24,
 
   mirrorX: false,
   mirrorY: false,
+  mirrorSettingsWindow: false,
 
   bandEnabled: true,
   bandPosition: 30,
@@ -76,7 +82,9 @@ export const DEFAULTS: Settings = {
   nudgeSmoothing: 6,
 
   showBar: true,
+  settingsOnTop: false,
 
+  stripEnabled: true,
   stripUrl: "",
   stripPosition: "top",
   stripHeight: 0,
@@ -99,6 +107,15 @@ export function mergeSettings(saved: unknown): Settings {
   const merged: Settings = { ...DEFAULTS };
   if (saved && typeof saved === "object") {
     Object.assign(merged, saved);
+
+    // Older settings files had one margin for both sides ("marginX").
+    // Use it for the left and right margins, then drop it.
+    const old = saved as Record<string, unknown>;
+    if (typeof old.marginX === "number") {
+      if (!("marginLeft" in old)) merged.marginLeft = old.marginX;
+      if (!("marginRight" in old)) merged.marginRight = old.marginX;
+    }
+    delete (merged as Record<string, unknown>).marginX;
   }
   return merged;
 }

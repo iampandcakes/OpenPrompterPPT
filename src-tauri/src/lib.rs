@@ -74,7 +74,7 @@ fn open_settings(app: &AppHandle) {
         )
         .title("Teleprompter settings")
         .inner_size(540.0, 780.0)
-        .always_on_top(true)
+        .always_on_top(false)
         .content_protected(true)
         .build();
         if let Err(e) = result {
@@ -86,6 +86,15 @@ fn open_settings(app: &AppHandle) {
 #[tauri::command]
 fn open_settings_window(app: AppHandle) {
     open_settings(&app);
+}
+
+// Turns "keep on top" on or off for the settings window. The settings
+// page calls this when you change that option.
+#[tauri::command]
+fn set_settings_on_top(app: AppHandle, on: bool) {
+    if let Some(window) = app.get_webview_window("settings") {
+        let _ = window.set_always_on_top(on);
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -195,7 +204,8 @@ fn read_font(app: AppHandle, path: String) -> Result<tauri::ipc::Response, Strin
 // because they change the windows themselves.
 //
 // Commands: toggle, play, pause, faster, slower, up, down, top,
-//           speed:N (N = 1 to 30), ontop, ontop:on, ontop:off, settings
+//           speed:N (N = 1 to 30), ontop, ontop:on, ontop:off, settings,
+//           bar (show or hide the top bar)
 // ---------------------------------------------------------------------
 
 static ON_TOP: AtomicBool = AtomicBool::new(true);
@@ -240,6 +250,7 @@ fn hotkey_list() -> Vec<(Shortcut, &'static str)> {
         (Shortcut::new(Some(mods), Code::Home), "top"),
         (Shortcut::new(Some(mods), Code::KeyT), "ontop"),
         (Shortcut::new(Some(mods), Code::KeyS), "settings"),
+        (Shortcut::new(Some(mods), Code::KeyH), "bar"),
     ]
 }
 
@@ -288,6 +299,7 @@ fn start_hotkeys(app: &AppHandle) {
 //   /prompter/up            nudge the text up
 //   /prompter/down          nudge the text down
 //   /prompter/top           back to the top of the notes
+//   /prompter/bar           show or hide the top bar
 //   /prompter/ontop         toggle keep-on-top
 //   /prompter/ontop 1       keep-on-top on (0 = off)
 //
@@ -322,7 +334,8 @@ fn handle_osc_message(app: &AppHandle, message: &OscMessage) {
     let value = first_number(&message.args);
 
     match name {
-        "toggle" | "play" | "pause" | "faster" | "slower" | "up" | "down" | "top" => {
+        "toggle" | "play" | "pause" | "faster" | "slower" | "up" | "down" | "top"
+        | "bar" => {
             // A 0 means the button was released, so do nothing.
             if value == Some(0.0) {
                 return;
@@ -430,6 +443,7 @@ pub fn run() {
             get_settings,
             save_settings,
             open_settings_window,
+            set_settings_on_top,
             list_fonts,
             read_font
         ])

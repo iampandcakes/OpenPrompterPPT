@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { invoke } from "@tauri-apps/api/core";
   import {
     DEFAULTS,
     FONT_CHOICES,
@@ -32,6 +33,22 @@
 
   $: if (loaded) queueSave(settings);
 
+  // Keep the settings window on top, or not, as chosen in the Window section.
+  function applyOnTop(on: boolean) {
+    invoke("set_settings_on_top", { on }).catch(() => {});
+  }
+  $: if (loaded) applyOnTop(settings.settingsOnTop);
+
+  // Flips this window like the teleprompter, if that option is on.
+  let mirrorStyle = "";
+  $: mirrorStyle = settings.mirrorSettingsWindow
+    ? "transform: scale(" +
+      (settings.mirrorX ? -1 : 1) +
+      ", " +
+      (settings.mirrorY ? -1 : 1) +
+      ");"
+    : "";
+
   function resetAll() {
     settings = { ...DEFAULTS };
   }
@@ -48,7 +65,7 @@
   });
 </script>
 
-<main>
+<main style={mirrorStyle}>
   <h1>Teleprompter settings</h1>
   <p class="note">Changes apply to the teleprompter straight away.</p>
   {#if saveError}
@@ -89,9 +106,15 @@
         <code>{folder}</code>
       {/each}
     </p>
-    <p class="sample" style="font-family: {fontStack(settings)}; color: {settings.textColor}; opacity: {settings.textOpacity / 100}">
-      The quick brown fox jumps over the lazy dog. 0123456789
-    </p>
+    <div class="preview" style="background: {settings.backgroundColor}">
+      <div
+        style="font-family: {fontStack(settings)}; font-size: {settings.fontSize}px; line-height: {settings.lineHeight}; color: {settings.textColor}; opacity: {settings.textOpacity / 100}"
+      >
+        <p>The quick brown fox jumps over the lazy dog.</p>
+        <p>Pack my box with five dozen liquor jugs. 0123456789</p>
+      </div>
+    </div>
+    <p class="note">The preview uses your real text size and line spacing.</p>
     <label>
       <span>Text size <em>{settings.fontSize}px</em></span>
       <input type="range" min="16" max="120" step="1" bind:value={settings.fontSize} />
@@ -105,8 +128,12 @@
       <input type="range" min="1" max="2.5" step="0.05" bind:value={settings.lineHeight} />
     </label>
     <label>
-      <span>Side margins <em>{settings.marginX}px</em></span>
-      <input type="range" min="0" max="200" step="2" bind:value={settings.marginX} />
+      <span>Left margin <em>{settings.marginLeft}px</em></span>
+      <input type="range" min="0" max="200" step="2" bind:value={settings.marginLeft} />
+    </label>
+    <label>
+      <span>Right margin <em>{settings.marginRight}px</em></span>
+      <input type="range" min="0" max="200" step="2" bind:value={settings.marginRight} />
     </label>
     <label>
       <span>Text colour</span>
@@ -131,6 +158,10 @@
     <label class="check">
       <input type="checkbox" bind:checked={settings.mirrorY} />
       <span>Flip top and bottom</span>
+    </label>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.mirrorSettingsWindow} />
+      <span>Also flip this settings window the same way</span>
     </label>
     <p class="note">Turn on both to turn everything upside down.</p>
   </section>
@@ -194,6 +225,10 @@
       Shows a web page, such as an Ontime timer, in a strip at the top,
       bottom, or scaled as a background layer behind the text.
     </p>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.stripEnabled} />
+      <span>Show the timer strip</span>
+    </label>
     <label>
       <span>Web address</span>
       <input
@@ -226,6 +261,11 @@
     <label class="check">
       <input type="checkbox" bind:checked={settings.showBar} />
       <span>Show the status line at the top</span>
+    </label>
+    <p class="note">Ctrl+Alt+H hides or shows the status line straight away.</p>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.settingsOnTop} />
+      <span>Keep this settings window on top</span>
     </label>
   </section>
 
@@ -305,12 +345,15 @@
     color: #c8c8cc;
     word-break: break-all;
   }
-  .sample {
-    margin: 0 0 1rem;
+  .preview {
+    margin: 0 0 0.5rem;
     padding: 0.6rem 0.8rem;
-    background: #111111;
     border-radius: 4px;
-    font-size: 1.3rem;
+    max-height: 16rem;
+    overflow: auto;
+  }
+  .preview p {
+    margin: 0 0 0.4em;
   }
   .reset {
     margin-top: 1.5rem;
