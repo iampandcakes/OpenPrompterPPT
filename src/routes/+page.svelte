@@ -211,9 +211,9 @@
       tick().then(() => setPos(changed ? 0 : pos));
     } else if (data.type === "status") {
       if (data.state === "no_powerpoint") {
-        status = "PowerPoint isn't running";
+        status = "PowerPoint is NOT running";
       } else {
-        status = "No presentation open";
+        status = "No Open Presentation Found";
       }
       notesHtml = "";
       slide = 0;
@@ -286,13 +286,13 @@
         <span>{status}</span>
       {:else}
         <span>
-          Slide {slide} of {total} &middot; {total - slide} left ({mode})
+          Slide {slide} of {total} &middot;&ensp; {total - slide} Slides Left &middot;&ensp; {mode} mode
         </span>
       {/if}
       <span>
-        {playing ? "Playing" : "Paused"} &middot; speed {level}
-        {#if onTop}&middot; on top{/if}
-        &middot;
+        {playing ? "Playing" : "Paused"} &middot;&ensp; Speed {level}
+        {#if onTop}&middot;&ensp; On-Top{/if}
+        &middot;&ensp;
         <button class="link" on:click={openSettings}>Settings</button>
       </span>
     </div>
@@ -357,7 +357,7 @@
     justify-content: space-between;
     gap: 1rem;
     padding: 0.6rem 1.5rem;
-    font-family: sans-serif;
+    font-family: Segoe UI;
     font-size: 0.9rem;
     opacity: 1;
     color: #999999;
