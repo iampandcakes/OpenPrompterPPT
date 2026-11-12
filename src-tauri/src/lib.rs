@@ -56,6 +56,57 @@ fn save_settings(app: AppHandle, settings: serde_json::Value) -> Result<(), Stri
     Ok(())
 }
 
+// Settings window size, and the gap left between it and the teleprompter.
+// The extra 16 allows for the window's frame.
+const SETTINGS_WIDTH: f64 = 540.0;
+const SETTINGS_HEIGHT: f64 = 780.0;
+const SETTINGS_FRAME: f64 = 16.0;
+const WINDOW_GAP: f64 = 16.0;
+
+// Works out where to open the settings window so it does not land behind
+// the teleprompter window (which stays on top of everything). It goes to
+// the left of the teleprompter if there is room on that screen, otherwise
+// to the right, otherwise the top-left corner of the screen.
+// Returns the left edge, top edge and height, in logical pixels.
+fn settings_placement(app: &AppHandle) -> Option<(f64, f64, f64)> {
+    let main = app.get_webview_window("main")?;
+    let scale = main.scale_factor().ok()?;
+    let position = main.outer_position().ok()?;
+    let size = main.outer_size().ok()?;
+    let monitor = main.current_monitor().ok()??;
+
+    // Window sizes are in logical pixels, but positions come back in
+    // physical pixels, so convert everything to logical pixels first.
+    let main_x = position.x as f64 / scale;
+    let main_y = position.y as f64 / scale;
+    let main_width = size.width as f64 / scale;
+    let screen_x = monitor.position().x as f64 / scale;
+    let screen_y = monitor.position().y as f64 / scale;
+    let screen_width = monitor.size().width as f64 / scale;
+    let screen_height = monitor.size().height as f64 / scale;
+
+    // Shrink the window on small screens, leaving room for the taskbar.
+    let height = SETTINGS_HEIGHT.min(screen_height - 120.0).max(400.0);
+    let full_width = SETTINGS_WIDTH + SETTINGS_FRAME;
+
+    let left_x = main_x - full_width - WINDOW_GAP;
+    let right_x = main_x + main_width + WINDOW_GAP;
+    let x = if left_x >= screen_x {
+        left_x
+    } else if right_x + full_width <= screen_x + screen_width {
+        right_x
+    } else {
+        screen_x + 20.0
+    };
+
+    // Line up with the top of the teleprompter, but stay on the screen.
+    let y = main_y
+        .max(screen_y + 20.0)
+        .min(screen_y + screen_height - height - 60.0);
+
+    Some((x, y, height))
+}
+
 // Opens the settings window, or brings it forward if it is already open.
 // The window is made on a separate thread, because creating windows
 // directly inside a command can freeze the app on Windows.
@@ -67,16 +118,21 @@ fn open_settings(app: &AppHandle) {
             let _ = window.set_focus();
             return;
         }
-        let result = tauri::WebviewWindowBuilder::new(
+        let mut builder = tauri::WebviewWindowBuilder::new(
             &app,
             "settings",
             tauri::WebviewUrl::App("settings".into()),
         )
         .title("Teleprompter settings")
-        .inner_size(540.0, 780.0)
         .always_on_top(false)
-        .content_protected(true)
-        .build();
+        .content_protected(true);
+
+        builder = match settings_placement(&app) {
+            Some((x, y, height)) => builder.inner_size(SETTINGS_WIDTH, height).position(x, y),
+            None => builder.inner_size(SETTINGS_WIDTH, SETTINGS_HEIGHT),
+        };
+
+        let result = builder.build();
         if let Err(e) = result {
             eprintln!("settings: could not open the window: {e}");
         }
