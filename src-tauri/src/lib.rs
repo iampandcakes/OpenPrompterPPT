@@ -1,6 +1,7 @@
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use rosc::{OscMessage, OscPacket, OscType};
@@ -8,7 +9,10 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{
     Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
 };
-use tauri_plugin_shell::{process::CommandEvent, ShellExt};
+use tauri_plugin_shell::{
+    process::{CommandChild, CommandEvent},
+    ShellExt,
+};
 
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 #[tauri::command]
@@ -261,12 +265,19 @@ fn read_font(app: AppHandle, path: String) -> Result<tauri::ipc::Response, Strin
 //
 // Commands: toggle, play, pause, faster, slower, up, down, top,
 //           speed:N (N = 1 to 30), ontop, ontop:on, ontop:off, settings,
-//           bar (show or hide the top bar)
+//           bar (show or hide the top bar),
+//           slide:next, slide:previous, slide:goto:N (these go to PowerPoint)
 // ---------------------------------------------------------------------
 
 static ON_TOP: AtomicBool = AtomicBool::new(true);
 
 fn send_control(app: &AppHandle, command: &str) {
+    // Slide commands go to PowerPoint, through the bridge.
+    // "slide:goto:5" becomes the bridge command "goto 5".
+    if let Some(rest) = command.strip_prefix("slide:") {
+        send_to_bridge(&rest.replace(':', " "));
+        return;
+    }
     if command == "settings" {
         open_settings(app);
         return;
@@ -356,6 +367,10 @@ fn start_hotkeys(app: &AppHandle) {
 //   /prompter/down          nudge the text down
 //   /prompter/top           back to the top of the notes
 //   /prompter/bar           show or hide the top bar
+//   /prompter/settings      open the settings window
+//   /prompter/next          next slide (or the next click, like a clicker)
+//   /prompter/previous      previous slide (or the previous click)
+//   /prompter/goto 5        jump to slide 5
 //   /prompter/ontop         toggle keep-on-top
 //   /prompter/ontop 1       keep-on-top on (0 = off)
 //
@@ -391,12 +406,21 @@ fn handle_osc_message(app: &AppHandle, message: &OscMessage) {
 
     match name {
         "toggle" | "play" | "pause" | "faster" | "slower" | "up" | "down" | "top"
-        | "bar" => {
+        | "bar" | "settings" | "next" | "previous" => {
             // A 0 means the button was released, so do nothing.
             if value == Some(0.0) {
                 return;
             }
-            send_control(app, name);
+            match name {
+                "next" => send_control(app, "slide:next"),
+                "previous" => send_control(app, "slide:previous"),
+                _ => send_control(app, name),
+            }
+        }
+        "goto" => {
+            if let Some(v) = value {
+                send_control(app, &format!("slide:goto:{}", v.round() as i32));
+            }
         }
         "ontop" => match value {
             Some(v) if v >= 0.5 => send_control(app, "ontop:on"),
@@ -453,33 +477,75 @@ fn start_osc(app: AppHandle) {
 
 // ---------------------------------------------------------------------
 // PowerPoint bridge
+//
+// The bridge is a small program that talks to PowerPoint. This code starts
+// it, passes its messages on to the page, and sends it commands such as
+// "next". If the bridge stops for any reason, it is started again.
 // ---------------------------------------------------------------------
 
-fn start_bridge(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        let command = match app.shell().sidecar("ppt-bridge") {
-            // Pass our own process number so the bridge quits when we do.
-            Ok(cmd) => cmd.args([std::process::id().to_string()]),
-            Err(e) => {
-                eprintln!("bridge: could not find sidecar: {e}");
-                return;
-            }
-        };
-        let (mut rx, _child) = match command.spawn() {
-            Ok(pair) => pair,
-            Err(e) => {
-                eprintln!("bridge: could not start: {e}");
-                return;
-            }
-        };
+// The running bridge, kept so that commands can be sent to it.
+static BRIDGE: Mutex<Option<CommandChild>> = Mutex::new(None);
+
+// Sends one command line to the bridge, such as "next" or "goto 5".
+fn send_to_bridge(line: &str) {
+    if let Ok(mut bridge) = BRIDGE.lock() {
+        if let Some(child) = bridge.as_mut() {
+            let _ = child.write(format!("{line}\n").as_bytes());
+        }
+    }
+}
+
+// Starts the bridge and passes on its messages until it stops.
+fn run_bridge_once(app: &AppHandle) {
+    let command = match app.shell().sidecar("ppt-bridge") {
+        // Pass our own process number so the bridge quits when we do.
+        Ok(cmd) => cmd.args([std::process::id().to_string()]),
+        Err(e) => {
+            eprintln!("bridge: could not find sidecar: {e}");
+            return;
+        }
+    };
+    let (mut rx, child) = match command.spawn() {
+        Ok(pair) => pair,
+        Err(e) => {
+            eprintln!("bridge: could not start: {e}");
+            return;
+        }
+    };
+
+    if let Ok(mut bridge) = BRIDGE.lock() {
+        *bridge = Some(child);
+    }
+
+    tauri::async_runtime::block_on(async {
         while let Some(event) = rx.recv().await {
-            if let CommandEvent::Stdout(line) = event {
-                let text = String::from_utf8_lossy(&line).trim().to_string();
-                if !text.is_empty() {
-                    let _ = app.emit("bridge-event", text);
+            match event {
+                CommandEvent::Stdout(line) => {
+                    let text = String::from_utf8_lossy(&line).trim().to_string();
+                    if !text.is_empty() {
+                        let _ = app.emit("bridge-event", text);
+                    }
                 }
+                CommandEvent::Terminated(_) => break,
+                _ => {}
             }
         }
+    });
+
+    if let Ok(mut bridge) = BRIDGE.lock() {
+        *bridge = None;
+    }
+}
+
+fn start_bridge(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        run_bridge_once(&app);
+        // The bridge stopped. Tell the page, wait a moment, then start it again.
+        let _ = app.emit(
+            "bridge-event",
+            r#"{"type":"status","state":"bridge_stopped"}"#.to_string(),
+        );
+        std::thread::sleep(Duration::from_secs(2));
     });
 }
 

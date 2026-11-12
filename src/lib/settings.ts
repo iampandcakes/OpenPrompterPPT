@@ -43,6 +43,12 @@ export type Settings = {
   // Window
   showBar: boolean; // the status line at the top
   settingsOnTop: boolean; // keep the settings window on top
+  showBuilds: boolean; // builds (animation clicks) left on the slide, in the top bar
+  showConnectionLight: boolean; // the coloured dot showing the PowerPoint link
+
+  // Look ahead: the next slide's notes
+  lookAheadMode: "off" | "inline" | "strip"; // after the notes, in a strip, or off
+  lookAheadOpacity: number; // percent
 
   // Web strip: any web page shown in a strip, such as a timer, clock or
   // cue display (for example an Ontime timer page)
@@ -83,7 +89,12 @@ export const DEFAULTS: Settings = {
   nudgeSmoothing: 6,
 
   showBar: true,
-  settingsOnTop: true,
+  settingsOnTop: false,
+  showBuilds: true,
+  showConnectionLight: true,
+
+  lookAheadMode: "inline",
+  lookAheadOpacity: 45,
 
   stripEnabled: false,
   stripUrl: "",

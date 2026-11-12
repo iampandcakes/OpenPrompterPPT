@@ -220,6 +220,22 @@
   </section>
 
   <section>
+    <h2>Look ahead</h2>
+    <label>
+      <span>Show the next slide's notes</span>
+      <select bind:value={settings.lookAheadMode}>
+        <option value="inline">After the current notes</option>
+        <option value="strip">In a strip at the bottom</option>
+        <option value="off">Off</option>
+      </select>
+    </label>
+    <label>
+      <span>Look-ahead strength <em>{settings.lookAheadOpacity}%</em></span>
+      <input type="range" min="10" max="100" step="1" bind:value={settings.lookAheadOpacity} />
+    </label>
+  </section>
+
+  <section>
     <h2>Web strip</h2>
     <p class="note">
       Shows any web page, such as a timer, clock or cue display, in a strip
@@ -264,6 +280,14 @@
       <span>Show the status line at the top</span>
     </label>
     <p class="note">Ctrl+Alt+H hides or shows the status line straight away.</p>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.showBuilds} />
+      <span>Show builds left (animation clicks on the slide)</span>
+    </label>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.showConnectionLight} />
+      <span>Show the PowerPoint connection light</span>
+    </label>
     <label class="check">
       <input type="checkbox" bind:checked={settings.settingsOnTop} />
       <span>Keep this settings window on top</span>

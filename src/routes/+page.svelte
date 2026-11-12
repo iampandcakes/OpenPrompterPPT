@@ -37,7 +37,26 @@
   let total = 0;
   let mode = "";
   let notesHtml = "";
-  let lastPayload = "";
+  let lastByType: Record<string, string> = {};
+
+  // The text of the current slide's notes, and of the next slide's notes.
+  let current: Paragraph[] = [];
+  let ahead: { slide: number; plain: string; list: Paragraph[] } | null = null;
+
+  // Builds (animation clicks) on the current slide. Only in a slideshow.
+  let clicksIndex = 0;
+  let clicksCount = 0;
+
+  // The PowerPoint link: ok (a deck is open), waiting, or lost (no reply).
+  let connection: "ok" | "waiting" | "lost" = "waiting";
+  let lastBridgeMs = Date.now();
+  let connectionTitle = "";
+  $: connectionTitle =
+    connection === "ok"
+      ? "Connected to PowerPoint"
+      : connection === "waiting"
+        ? "Waiting for PowerPoint or a presentation"
+        : "No reply from the PowerPoint link";
 
   const PIXELS_PER_LEVEL = 8;
   const MIN_LEVEL = 1;
@@ -71,6 +90,7 @@
 
   function applySettings(next: Settings) {
     const speedChanged = next.defaultSpeed !== s.defaultSpeed;
+    const lookChanged = next.lookAheadMode !== s.lookAheadMode;
     // Changing the top bar setting takes over from the hotkey.
     if (next.showBar !== s.showBar) barOverride = null;
     s = next;
@@ -95,7 +115,9 @@
     root.setProperty("--dim-amount", next.dimAmount + "%");
     root.setProperty("--strip-scale", String(next.stripScale / 100));
     root.setProperty("--strip-scale-inv", String(100 / next.stripScale));
+    root.setProperty("--next-opacity", String(next.lookAheadOpacity / 100));
 
+    if (lookChanged) renderNotes();
     tick().then(layout);
   }
 
@@ -198,40 +220,129 @@
     return out.join("");
   }
 
+  // The divider and notes shown after the current notes (look ahead).
+  function nextBlockHtml(): string {
+    if (s.lookAheadMode !== "inline") return "";
+    if (!ahead) {
+      return "<div class='next-block'><div class='next-divider'>End of notes</div></div>";
+    }
+    return (
+      "<div class='next-block'>" +
+      "<div class='next-divider'>Next &middot; Slide " + ahead.slide + "</div>" +
+      toHtml(ahead.list) +
+      "</div>"
+    );
+  }
+
+  // Draws the notes (and the look ahead, if it is shown after them).
+  function renderNotes() {
+    if (slide === 0) {
+      notesHtml = "";
+      return;
+    }
+    notesHtml = toHtml(current) + nextBlockHtml();
+    tick().then(layout);
+  }
+
+  // How far down the notes the next slide's first paragraph starts, measured
+  // from where this slide's notes start. Returns -1 if it is not shown.
+  function nextStartOffset(): number {
+    if (!content) return -1;
+    const first = content.querySelector(".next-block .para") as HTMLElement | null;
+    if (!first) return -1;
+    return first.offsetTop - parseFloat(content.style.paddingTop || "0");
+  }
+
+  // Turns the bridge's paragraphs into a list, using plain text if needed.
+  function listFrom(rich: Paragraph[] | undefined, plain: string): Paragraph[] {
+    const list = rich ?? [];
+    if (textLength(list) === 0 && plain.length > 0) {
+      return plainToParagraphs(plain);
+    }
+    return list;
+  }
+
   function handleBridge(event: { payload: string }) {
-    if (event.payload === lastPayload) return;
-    lastPayload = event.payload;
+    // Any message at all, even a repeat, shows the PowerPoint link is alive.
+    lastBridgeMs = Date.now();
 
     const data = JSON.parse(event.payload);
+
+    // Work out the connection light first, so repeats still update it.
     if (data.type === "slide") {
+      connection = "ok";
+    } else if (data.type === "status") {
+      connection = data.state === "bridge_stopped" ? "lost" : "waiting";
+    }
+
+    // The bridge repeats itself every 2 seconds; ignore exact repeats.
+    if (lastByType[data.type] === event.payload) return;
+    lastByType[data.type] = event.payload;
+
+    if (data.type === "slide") {
+      delete lastByType.status;
+
+      // A new slide starts from the top. Editing notes on the same
+      // slide keeps your place.
       const changed = data.slide !== slide || data.mode !== mode;
       if (changed) pending = 0;
+
+      // If the slide we have moved to was already showing below the notes
+      // as the "next" slide, keep the reading position instead of jumping
+      // back to the top.
+      let carry = -1;
+      if (changed && s.lookAheadMode === "inline" && ahead && ahead.slide === data.slide) {
+        carry = nextStartOffset();
+      }
 
       slide = data.slide;
       total = data.total;
       mode = data.mode;
+      current = listFrom(data.paragraphs, data.notes ?? "");
 
-      const rich: Paragraph[] = data.paragraphs ?? [];
-      const plain: string = data.notes ?? "";
-
-      let list = rich;
-      if (textLength(rich) === 0 && plain.length > 0) {
-        list = plainToParagraphs(plain);
+      if (data.next) {
+        const nextPlain: string = data.next.notes ?? "";
+        ahead = {
+          slide: data.next.slide,
+          plain: nextPlain,
+          list: listFrom(data.next.paragraphs, nextPlain),
+        };
+      } else {
+        ahead = null;
       }
-      notesHtml = toHtml(list);
-      status = "";
 
-      tick().then(() => setPos(changed ? 0 : pos));
+      if (changed) {
+        clicksIndex = 0;
+        clicksCount = 0;
+      }
+      status = "";
+      renderNotes();
+
+      let target = pos;
+      if (changed) target = carry >= 0 ? Math.max(0, pos - carry) : 0;
+      tick().then(() => setPos(target));
+    } else if (data.type === "clicks") {
+      clicksIndex = data.index;
+      clicksCount = data.count;
     } else if (data.type === "status") {
+      delete lastByType.slide;
+      delete lastByType.clicks;
+
       if (data.state === "no_powerpoint") {
         status = "PowerPoint is NOT running";
+      } else if (data.state === "bridge_stopped") {
+        status = "PowerPoint link stopped. Restarting...";
       } else {
         status = "No Open Presentation Found";
       }
+      current = [];
+      ahead = null;
       notesHtml = "";
       slide = 0;
       mode = "";
       pending = 0;
+      clicksIndex = 0;
+      clicksCount = 0;
       tick().then(() => setPos(0));
     }
   }
@@ -257,6 +368,11 @@
     window.addEventListener("resize", onResize);
     frameId = requestAnimationFrame(frame);
 
+    // If the PowerPoint link goes quiet for 6 seconds, show it as lost.
+    const watchdog = setInterval(() => {
+      if (Date.now() - lastBridgeMs > 6000) connection = "lost";
+    }, 1000);
+
     return () => {
       for (const unlisten of unlisteners) {
         unlisten.then((fn) => fn());
@@ -264,6 +380,7 @@
       viewport.removeEventListener("wheel", onWheel);
       window.removeEventListener("resize", onResize);
       cancelAnimationFrame(frameId);
+      clearInterval(watchdog);
     };
   });
 
@@ -300,13 +417,25 @@
 >
   {#if barShown}
     <div class="bar">
-      {#if status}
-        <span>{status}</span>
-      {:else}
-        <span>
+      <span>
+        {#if s.showConnectionLight}
+          <span
+            class="light"
+            class:ok={connection === "ok"}
+            class:waiting={connection === "waiting"}
+            class:lost={connection === "lost"}
+            title={connectionTitle}
+          ></span>
+        {/if}
+        {#if status}
+          {status}
+        {:else}
           Slide {slide} of {total} &middot;&ensp; {total - slide} Slides Left &middot;&ensp; {capitalise(mode)} Mode
-        </span>
-      {/if}
+          {#if s.showBuilds && mode === "show" && clicksCount > 0}
+            &middot;&ensp; {clicksCount - clicksIndex} Builds Left
+          {/if}
+        {/if}
+      </span>
       <span>
         {playing ? "Playing" : "Paused"} &middot;&ensp; Speed {level}
         {#if onTop}&middot;&ensp; On-Top{/if}
@@ -348,6 +477,16 @@
     {#if s.dimOutside}
       <div class="dim dim-top"></div>
       <div class="dim dim-bottom"></div>
+    {/if}
+    {#if s.lookAheadMode === "strip" && slide > 0}
+      <div class="lookahead">
+        <div class="lookahead-title">
+          {#if ahead}Next &middot; Slide {ahead.slide}{:else}Last slide{/if}
+        </div>
+        {#if ahead}
+          <div class="lookahead-text">{ahead.plain || "(no notes)"}</div>
+        {/if}
+      </div>
     {/if}
   </div>
 </main>
@@ -400,6 +539,25 @@
     background: #3a3a3a;
     color: #ffffff;
     text-decoration: none;
+  }
+  .light {
+    display: inline-block;
+    width: 0.7em;
+    height: 0.7em;
+    margin-right: 0.6em;
+    border-radius: 50%;
+    background: #777777;
+  }
+  .light.ok {
+    background: #3ddc84;
+    box-shadow: 0 0 6px #3ddc84;
+  }
+  .light.waiting {
+    background: #f5b942;
+  }
+  .light.lost {
+    background: #ff5c5c;
+    box-shadow: 0 0 6px #ff5c5c;
   }
   .strip {
     order: 1;
@@ -469,6 +627,46 @@
   }
   .notes :global(.text) {
     white-space: pre-wrap;
+  }
+  .notes :global(.next-block) {
+    margin-top: 0.8em;
+    opacity: var(--next-opacity, 0.45);
+  }
+  .notes :global(.next-divider) {
+    margin: 0.6em 0 0.8em;
+    padding-top: 0.4em;
+    border-top: 2px solid currentColor;
+    font-size: 0.55em;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+  .lookahead {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 4;
+    padding: 0.5rem 1rem 0.6rem;
+    background: color-mix(in srgb, var(--bg-color, #111111) 88%, transparent);
+    border-top: 1px solid rgba(255, 255, 255, 0.2);
+    color: var(--text-color, #ffffff);
+    font-family: var(--font-family, sans-serif);
+    opacity: var(--next-opacity, 0.45);
+  }
+  .lookahead-title {
+    margin-bottom: 0.25rem;
+    font-size: 0.8rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .lookahead-text {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    font-size: calc(var(--font-size, 32px) * 0.55);
+    line-height: 1.35;
+    white-space: pre-line;
   }
   .dim {
     position: absolute;

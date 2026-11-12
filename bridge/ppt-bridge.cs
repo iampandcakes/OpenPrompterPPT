@@ -1,14 +1,20 @@
 // ppt-bridge.cs
 //
 // A tiny helper program that watches PowerPoint and prints one line of JSON
-// each time the current slide (or its notes) changes. The Tauri app starts this
-// program and reads what it prints.
+// each time something changes. The Tauri app starts this program, reads what
+// it prints, and sends it commands.
 //
-// Example output, one JSON object per line:
+// WHAT IT PRINTS (one JSON object per line)
+//
 //   {"type":"status","state":"no_powerpoint"}
 //   {"type":"status","state":"no_presentation"}
-//   {"type":"slide","mode":"show","slide":4,"total":20,"notes":"Plain text",
-//    "paragraphs":[{"bullet":true,"level":1,"runs":[{"t":"Hello","b":true}]}]}
+//
+//   {"type":"slide","mode":"show","slide":4,"total":20,
+//    "notes":"Plain text",
+//    "paragraphs":[{"bullet":true,"level":1,"runs":[{"t":"Hello","b":true}]}],
+//    "next":{"slide":5,"notes":"...","paragraphs":[...]}}
+//
+//   {"type":"clicks","slide":4,"index":1,"count":3}
 //
 // "mode" is "show" while a slideshow is running, or "edit" when you are just
 // looking at the deck in normal editing view (handy for testing).
@@ -17,8 +23,21 @@
 // "paragraphs" is the same text with formatting: bold (b), italic (i),
 // underline (u) and strikethrough (s) on each run of text, plus bullets and
 // indent levels on each paragraph.
+//
+// "next" is the notes of the next slide that will be shown (hidden slides are
+// skipped), or null on the last slide. This is the look-ahead.
+//
+// "clicks" says how many click steps ("builds") the current slide has, and
+// which one you are on. It is only sent during a slideshow.
+//
+// WHAT IT LISTENS FOR (one command per line, on its input)
+//
+//   next          advance, like a click on your clicker
+//   previous      go back, like a click backwards
+//   goto 5        jump to slide 5
 
 using System;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -34,7 +53,27 @@ static class Program
     static int lastSlide = -1;
     static string lastMode = null;
     static string lastPlain = null;
-    static string lastLine = null;
+    static string lastNextPlain = null;
+    static int lastClickSlide = -1;
+    static int lastClickIndex = -1;
+    static int lastClickCount = -1;
+    static DateTime lastNextCheck = DateTime.UtcNow;
+
+    // The latest line of each kind. They are repeated every 2 seconds (see
+    // Main), so the app still gets everything if it starts listening late.
+    static string statusLine = null;
+    static string slideLine = null;
+    static string clicksLine = null;
+
+    // Commands from the app, waiting to be carried out.
+    static ConcurrentQueue<string> commands = new ConcurrentQueue<string>();
+
+    // What we know about the next slide.
+    class NextInfo
+    {
+        public string Json = "null";
+        public string Plain = "";
+    }
 
     static void Main(string[] args)
     {
@@ -50,13 +89,20 @@ static class Program
 
         while (true)
         {
-            // Every 2 seconds, say the last thing again. That way the app still
-            // gets the notes even if it started listening after PowerPoint was
-            // already open. This does not touch PowerPoint, so it costs nothing.
+            // Every 2 seconds, say the latest things again. This does not
+            // touch PowerPoint, so it costs nothing.
             if ((DateTime.UtcNow - lastRepeat).TotalSeconds >= 2)
             {
                 lastRepeat = DateTime.UtcNow;
-                if (lastLine != null) Write(lastLine);
+                if (statusLine != null)
+                {
+                    Write(statusLine);
+                }
+                else
+                {
+                    if (slideLine != null) Write(slideLine);
+                    if (clicksLine != null) Write(clicksLine);
+                }
             }
 
             try
@@ -66,6 +112,7 @@ static class Program
                     // Attach to the PowerPoint that is already running.
                     app = Marshal.GetActiveObject("PowerPoint.Application");
                 }
+                RunCommands(app);
                 Poll(app);
             }
             catch (COMException ex)
@@ -97,6 +144,7 @@ static class Program
     {
         dynamic slide = null;
         dynamic presentation = null;
+        dynamic window = null;
         string mode = null;
 
         // This line throws if PowerPoint has gone away, which Main handles.
@@ -107,7 +155,7 @@ static class Program
             if (showCount > 0)
             {
                 // A slideshow is running: use it. Collections in PowerPoint start at 1.
-                dynamic window = app.SlideShowWindows[1];
+                window = app.SlideShowWindows[1];
                 presentation = window.Presentation;
                 slide = window.View.Slide;
                 mode = "show";
@@ -141,18 +189,162 @@ static class Program
         object notesShape = FindNotesShape(slide);
         string plain = ReadPlain(notesShape);
 
-        if (index == lastSlide && mode == lastMode && plain == lastPlain) return;
+        bool changed = index != lastSlide || mode != lastMode || plain != lastPlain;
 
-        string rich = ReadRich(notesShape, plain);
+        // While editing, the next slide's notes can change without the current
+        // slide changing, so look at them every couple of seconds.
+        if (!changed && mode == "edit" && (DateTime.UtcNow - lastNextCheck).TotalSeconds >= 2)
+        {
+            lastNextCheck = DateTime.UtcNow;
+            NextInfo check = ReadNext((object)presentation, index, total, false);
+            if (check.Plain != lastNextPlain) changed = true;
+        }
 
-        Emit("{\"type\":\"slide\",\"mode\":\"" + mode + "\",\"slide\":" + index +
-             ",\"total\":" + total + ",\"notes\":" + Quote(plain) +
-             ",\"paragraphs\":" + rich + "}");
+        if (changed)
+        {
+            string rich = ReadRich(notesShape, plain);
+            NextInfo next = ReadNext((object)presentation, index, total, true);
 
-        lastSlide = index;
-        lastMode = mode;
-        lastPlain = plain;
-        lastStatus = "ok";
+            EmitSlide("{\"type\":\"slide\",\"mode\":\"" + mode + "\",\"slide\":" + index +
+                      ",\"total\":" + total + ",\"notes\":" + Quote(plain) +
+                      ",\"paragraphs\":" + rich + ",\"next\":" + next.Json + "}");
+
+            lastSlide = index;
+            lastMode = mode;
+            lastPlain = plain;
+            lastNextPlain = next.Plain;
+            lastStatus = "ok";
+        }
+
+        // Click steps (builds) only exist in a slideshow.
+        if (mode == "show")
+        {
+            PollClicks((object)window, index);
+        }
+        else
+        {
+            clicksLine = null;
+            lastClickSlide = -1;
+        }
+    }
+
+    // Reports how many click steps the current slide has and which one it is on.
+    static void PollClicks(object windowObject, int index)
+    {
+        int count;
+        int current;
+        try
+        {
+            dynamic window = windowObject;
+            count = window.View.GetClickCount();
+            current = window.View.GetClickIndex();
+        }
+        catch (Exception)
+        {
+            return;
+        }
+
+        if (index == lastClickSlide && current == lastClickIndex && count == lastClickCount) return;
+        lastClickSlide = index;
+        lastClickIndex = current;
+        lastClickCount = count;
+
+        EmitClicks("{\"type\":\"clicks\",\"slide\":" + index + ",\"index\":" + current +
+                   ",\"count\":" + count + "}");
+    }
+
+    // The number of the next slide that will be shown, skipping hidden slides.
+    // Returns 0 if this is the last one.
+    static int FindNextSlide(dynamic presentation, int index, int total)
+    {
+        for (int i = index + 1; i <= total; i++)
+        {
+            try
+            {
+                // Hidden is 0 when the slide is NOT hidden.
+                if (presentation.Slides[i].SlideShowTransition.Hidden == 0) return i;
+            }
+            catch (COMException)
+            {
+                return i;
+            }
+        }
+        return 0;
+    }
+
+    // Reads the notes of the next slide. With full set to false, only the
+    // plain text is read, which is quicker.
+    static NextInfo ReadNext(object presentationObject, int index, int total, bool full)
+    {
+        NextInfo info = new NextInfo();
+        try
+        {
+            dynamic presentation = presentationObject;
+            int nextIndex = FindNextSlide(presentation, index, total);
+            if (nextIndex == 0) return info;
+
+            dynamic nextSlide = presentation.Slides[nextIndex];
+            object shape = FindNotesShape(nextSlide);
+            string plain = ReadPlain(shape);
+            info.Plain = plain;
+
+            if (full)
+            {
+                string rich = ReadRich(shape, plain);
+                info.Json = "{\"slide\":" + nextIndex + ",\"notes\":" + Quote(plain) +
+                            ",\"paragraphs\":" + rich + "}";
+            }
+        }
+        catch (Exception)
+        {
+            // If anything goes wrong, there is simply no look-ahead.
+        }
+        return info;
+    }
+
+    // Carries out any commands the app has sent.
+    static void RunCommands(dynamic app)
+    {
+        string line;
+        while (commands.TryDequeue(out line))
+        {
+            try
+            {
+                RunCommand(app, line);
+            }
+            catch (Exception)
+            {
+                // PowerPoint was busy, or the command did not apply. Skip it.
+            }
+        }
+    }
+
+    static void RunCommand(dynamic app, string line)
+    {
+        string[] parts = line.Split(' ');
+        string verb = parts[0].ToLowerInvariant();
+        int number = 0;
+        bool hasNumber = parts.Length > 1 && int.TryParse(parts[1], out number);
+
+        int showCount = app.SlideShowWindows.Count;
+        if (showCount > 0)
+        {
+            // In a slideshow, "next" and "previous" behave like your clicker,
+            // including animations on the slide.
+            dynamic view = app.SlideShowWindows[1].View;
+            if (verb == "next") view.Next();
+            else if (verb == "previous") view.Previous();
+            else if (verb == "goto" && hasNumber) view.GotoSlide(number);
+        }
+        else if (app.Windows.Count > 0)
+        {
+            dynamic view = app.ActiveWindow.View;
+            int current = view.Slide.SlideIndex;
+            int total = app.ActivePresentation.Slides.Count;
+            if (verb == "next" && current < total) view.GotoSlide(current + 1);
+            else if (verb == "previous" && current > 1) view.GotoSlide(current - 1);
+            else if (verb == "goto" && hasNumber && number >= 1 && number <= total) view.GotoSlide(number);
+        }
     }
 
     // Finds the notes text box on a slide's notes page. Returns null if none.
@@ -292,18 +484,32 @@ static class Program
         if (state == lastStatus) return;
         lastStatus = state;
 
-        // Forget the last slide so it is announced again when it comes back.
+        // Forget everything about the last slide so it is announced again when
+        // it comes back.
         lastSlide = -1;
         lastMode = null;
         lastPlain = null;
+        lastNextPlain = null;
+        lastClickSlide = -1;
+        lastClickIndex = -1;
+        lastClickCount = -1;
 
-        Emit("{\"type\":\"status\",\"state\":\"" + state + "\"}");
+        slideLine = null;
+        clicksLine = null;
+        statusLine = "{\"type\":\"status\",\"state\":\"" + state + "\"}";
+        Write(statusLine);
     }
 
-    // Prints a line and remembers it so it can be repeated every 2 seconds.
-    static void Emit(string line)
+    static void EmitSlide(string line)
     {
-        lastLine = line;
+        slideLine = line;
+        statusLine = null;
+        Write(line);
+    }
+
+    static void EmitClicks(string line)
+    {
+        clicksLine = line;
         Write(line);
     }
 
@@ -341,10 +547,11 @@ static class Program
         return sb.Append('"').ToString();
     }
 
-    // Makes sure this program never lingers in the background after the app closes.
-    // There are two checks, so if one fails the other still works:
-    //  1. The app passes us its process number. When that process ends, we quit.
-    //  2. When the app closes our input pipe, we quit.
+    // Two jobs, both on background threads:
+    //  1. Quit when the app that started us goes away. The app passes us its
+    //     process number, and when that process ends, so do we.
+    //  2. Listen for commands from the app, such as "next". If the app closes
+    //     our input pipe, we quit too.
     static void StartParentWatcher(string[] args)
     {
         int parentId;
@@ -360,12 +567,21 @@ static class Program
             processWatcher.Start();
         }
 
-        var inputWatcher = new Thread(() =>
+        var inputReader = new Thread(() =>
         {
-            try { while (Console.In.ReadLine() != null) { } } catch (Exception) { }
+            try
+            {
+                string line;
+                while ((line = Console.In.ReadLine()) != null)
+                {
+                    line = line.Trim();
+                    if (line.Length > 0) commands.Enqueue(line);
+                }
+            }
+            catch (Exception) { }
             Environment.Exit(0);
         });
-        inputWatcher.IsBackground = true;
-        inputWatcher.Start();
+        inputReader.IsBackground = true;
+        inputReader.Start();
     }
 }
