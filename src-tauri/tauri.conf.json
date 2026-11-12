@@ -20,6 +20,7 @@
         "focus": false,
         "focusable": false,
         "contentProtected": true,
+        "transparent": true,
         "skipTaskbar": false
       }
     ],

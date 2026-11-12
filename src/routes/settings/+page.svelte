@@ -220,14 +220,14 @@
   </section>
 
   <section>
-    <h2>Timer strip</h2>
+    <h2>Web strip</h2>
     <p class="note">
-      Shows a web page, such as an Ontime timer, in a strip at the top,
-      bottom, or scaled as a background layer behind the text.
+      Shows any web page, such as a timer, clock or cue display, in a strip
+      at the top or bottom, or as a background layer behind the text.
     </p>
     <label class="check">
       <input type="checkbox" bind:checked={settings.stripEnabled} />
-      <span>Show the timer strip</span>
+      <span>Show the web strip</span>
     </label>
     <label>
       <span>Web address</span>
@@ -237,6 +237,7 @@
         bind:value={settings.stripUrl}
       />
     </label>
+    <p class="note">For example, the Ontime timer page: http://localhost:4001/timer</p>
     <label>
       <span>Position / Mode</span>
       <select bind:value={settings.stripPosition}>
@@ -250,10 +251,10 @@
       <input type="range" min="0" max="600" step="10" bind:value={settings.stripHeight} />
     </label>
     <label>
-      <span>Timer Scale / Zoom <em>{settings.stripScale}%</em></span>
+      <span>Page scale / zoom <em>{settings.stripScale}%</em></span>
       <input type="range" min="10" max="200" step="5" bind:value={settings.stripScale} />
     </label>
-    <p class="note">Adjust scale if Ontime gets cut off or clipped by dimensions.</p>
+    <p class="note">Adjust the scale if the page gets cut off or clipped.</p>
   </section>
 
   <section>

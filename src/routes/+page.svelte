@@ -304,7 +304,7 @@
         <span>{status}</span>
       {:else}
         <span>
-          Slide {slide} of {total} &middot;&ensp; {total - slide} Slides Left &middot;&ensp; {capitalise(mode)} mode
+          Slide {slide} of {total} &middot;&ensp; {total - slide} Slides Left &middot;&ensp; {capitalise(mode)} Mode
         </span>
       {/if}
       <span>
@@ -326,7 +326,7 @@
     >
       {#if s.stripUrl}
         <div class="iframe-wrapper">
-          <iframe title="Timer" src={s.stripUrl}></iframe>
+          <iframe title="Web strip" src={s.stripUrl}></iframe>
         </div>
       {/if}
     </div>
@@ -336,7 +336,7 @@
     {#if s.stripEnabled && s.stripHeight > 0 && s.stripPosition === "background" && s.stripUrl}
       <div class="strip-bg">
         <div class="iframe-wrapper">
-          <iframe title="Timer Background" src={s.stripUrl}></iframe>
+          <iframe title="Web strip background" src={s.stripUrl}></iframe>
         </div>
       </div>
     {/if}

@@ -44,7 +44,8 @@ export type Settings = {
   showBar: boolean; // the status line at the top
   settingsOnTop: boolean; // keep the settings window on top
 
-  // Timer strip (for example an Ontime timer page)
+  // Web strip: any web page shown in a strip, such as a timer, clock or
+  // cue display (for example an Ontime timer page)
   stripEnabled: boolean; // turns the strip on or off without losing its address
   stripUrl: string;
   stripPosition: "top" | "bottom" | "background";
@@ -82,12 +83,12 @@ export const DEFAULTS: Settings = {
   nudgeSmoothing: 6,
 
   showBar: true,
-  settingsOnTop: false,
+  settingsOnTop: true,
 
-  stripEnabled: true,
+  stripEnabled: false,
   stripUrl: "",
-  stripPosition: "top",
-  stripHeight: 0,
+  stripPosition: "bottom",
+  stripHeight: 200,
   stripScale: 100,
 };
 
