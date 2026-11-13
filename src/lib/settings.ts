@@ -62,7 +62,7 @@ export type Settings = {
 export const DEFAULTS: Settings = {
   fontFamily: "Segoe UI",
   customFont: "",
-  fontSize: 32,
+  fontSize: 28,
   lineHeight: 1.5,
   textColor: "#ffffff",
   textOpacity: 100,
@@ -85,8 +85,8 @@ export const DEFAULTS: Settings = {
   dimAmount: 50,
 
   defaultSpeed: 3,
-  nudge: 160,
-  nudgeSmoothing: 6,
+  nudge: 100,
+  nudgeSmoothing: 2,
 
   showBar: true,
   settingsOnTop: false,
@@ -100,7 +100,7 @@ export const DEFAULTS: Settings = {
   stripUrl: "",
   stripPosition: "bottom",
   stripHeight: 200,
-  stripScale: 100,
+  stripScale: 200,
 };
 
 // Common fonts that come with Windows. Fonts you add to the "fonts" folder

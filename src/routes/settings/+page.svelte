@@ -117,11 +117,11 @@
     <p class="note">The preview uses your real text size and line spacing.</p>
     <label>
       <span>Text size <em>{settings.fontSize}px</em></span>
-      <input type="range" min="16" max="120" step="1" bind:value={settings.fontSize} />
+      <input type="range" min="12" max="120" step="1" bind:value={settings.fontSize} />
     </label>
     <label>
       <span>Text opacity <em>{settings.textOpacity}%</em></span>
-      <input type="range" min="10" max="100" step="1" bind:value={settings.textOpacity} />
+      <input type="range" min="0" max="100" step="1" bind:value={settings.textOpacity} />
     </label>
     <label>
       <span>Line spacing <em>{settings.lineHeight}</em></span>
@@ -153,17 +153,17 @@
     <h2>Mirroring</h2>
     <label class="check">
       <input type="checkbox" bind:checked={settings.mirrorX} />
-      <span>Flip left and right</span>
+      <span>Mirror left and right</span>
     </label>
     <label class="check">
       <input type="checkbox" bind:checked={settings.mirrorY} />
-      <span>Flip top and bottom</span>
+      <span>Mirror top and bottom</span>
     </label>
     <label class="check">
       <input type="checkbox" bind:checked={settings.mirrorSettingsWindow} />
-      <span>Also flip this settings window the same way</span>
+      <span>Apply mirror to settings</span>
     </label>
-    <p class="note">Turn on both to turn everything upside down.</p>
+    <p class="note">Enable both Mirror settings to flip all text.</p>
   </section>
 
   <section>
@@ -210,7 +210,7 @@
     </label>
     <label>
       <span>Nudge distance <em>{settings.nudge}px</em></span>
-      <input type="range" min="20" max="600" step="10" bind:value={settings.nudge} />
+      <input type="range" min="10" max="600" step="10" bind:value={settings.nudge} />
     </label>
     <label>
       <span>Nudge smoothness <em>{settings.nudgeSmoothing}</em></span>
@@ -231,7 +231,7 @@
     </label>
     <label>
       <span>Look-ahead strength <em>{settings.lookAheadOpacity}%</em></span>
-      <input type="range" min="10" max="100" step="1" bind:value={settings.lookAheadOpacity} />
+      <input type="range" min="5" max="100" step="1" bind:value={settings.lookAheadOpacity} />
     </label>
   </section>
 
@@ -264,11 +264,11 @@
     </label>
     <label>
       <span>Height <em>{settings.stripHeight === 0 ? "off" : settings.stripHeight + "px"}</em></span>
-      <input type="range" min="0" max="600" step="10" bind:value={settings.stripHeight} />
+      <input type="range" min="0" max="350" step="10" bind:value={settings.stripHeight} />
     </label>
     <label>
       <span>Page scale / zoom <em>{settings.stripScale}%</em></span>
-      <input type="range" min="10" max="200" step="5" bind:value={settings.stripScale} />
+      <input type="range" min="1" max="500" step="10" bind:value={settings.stripScale} />
     </label>
     <p class="note">Adjust the scale if the page gets cut off or clipped.</p>
   </section>
