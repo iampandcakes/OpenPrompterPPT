@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    openprompterppt_lib::run()
+    OpenPrompterPPT_lib::run()
 }
