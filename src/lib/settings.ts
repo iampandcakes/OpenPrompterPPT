@@ -89,7 +89,7 @@ export const DEFAULTS: Settings = {
   nudgeSmoothing: 2,
 
   showBar: true,
-  settingsOnTop: false,
+  settingsOnTop: true,
   showBuilds: true,
   showConnectionLight: true,
 
