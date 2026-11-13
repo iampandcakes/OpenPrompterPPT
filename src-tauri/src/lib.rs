@@ -279,7 +279,12 @@ fn send_control(app: &AppHandle, command: &str) {
         return;
     }
     if command == "settings" {
-        open_settings(app);
+        // Opens the settings window, or closes it if it is already open.
+        if let Some(window) = app.get_webview_window("settings") {
+            let _ = window.close();
+        } else {
+            open_settings(app);
+        }
         return;
     }
     if command == "ontop" || command == "ontop:on" || command == "ontop:off" {

@@ -366,6 +366,8 @@
 
     viewport.addEventListener("wheel", onWheel, { passive: true });
     window.addEventListener("resize", onResize);
+    const resizeObserver = new ResizeObserver(() => layout());
+    resizeObserver.observe(viewport);
     frameId = requestAnimationFrame(frame);
 
     // If the PowerPoint link goes quiet for 6 seconds, show it as lost.
@@ -381,6 +383,7 @@
       window.removeEventListener("resize", onResize);
       cancelAnimationFrame(frameId);
       clearInterval(watchdog);
+      resizeObserver.disconnect();
     };
   });
 
@@ -430,19 +433,19 @@
         {#if status}
           {status}
         {:else}
-          Slide {slide} of {total} &middot;&ensp; {total - slide} Slides Left &middot;&ensp; {capitalise(mode)} Mode
+          <span class="keep">Slide {slide} of {total}</span>
+          &middot; <span class="keep">{total - slide} Slides Left</span>
+          &middot; <span class="keep">{capitalise(mode)} Mode</span>
           {#if s.showBuilds && mode === "show" && clicksCount > 0}
-            &middot;&ensp; {clicksCount - clicksIndex} Builds Left
+            &middot; <span class="keep">{clicksCount - clicksIndex} Builds Left</span>
           {/if}
         {/if}
       </span>
       <span>
-        {playing ? "Playing" : "Paused"} &middot;&ensp; Speed {level}
-        {#if onTop}&middot;&ensp; On-Top{/if}
-        &middot;&ensp;
-        <button class="link" on:click={openSettings}>Settings</button> 
-       
-
+        <span class="keep">{playing ? "Playing" : "Paused"}</span>
+        &middot; <span class="keep">Speed {level}</span>
+        {#if onTop}&middot; <span class="keep">On-Top</span>{/if}
+        &middot; <button class="link keep" on:click={openSettings}>Settings</button>
       </span>
     </div>
   {/if}
@@ -478,17 +481,18 @@
       <div class="dim dim-top"></div>
       <div class="dim dim-bottom"></div>
     {/if}
-    {#if s.lookAheadMode === "strip" && slide > 0}
-      <div class="lookahead">
-        <div class="lookahead-title">
-          {#if ahead}Next &middot; Slide {ahead.slide}{:else}Last slide{/if}
-        </div>
-        {#if ahead}
-          <div class="lookahead-text">{ahead.plain || "(no notes)"}</div>
-        {/if}
-      </div>
-    {/if}
   </div>
+
+  {#if s.lookAheadMode === "strip" && slide > 0}
+    <div class="lookahead">
+      <div class="lookahead-title">
+        {#if ahead}Next &middot; Slide {ahead.slide}{:else}Last slide{/if}
+      </div>
+      <div class="lookahead-text">
+        {#if ahead}{ahead.plain || "(no notes)"}{/if}
+      </div>
+    </div>
+  {/if}
 </main>
 
 <style>
@@ -520,6 +524,9 @@
     font-size: 0.9rem;
     opacity: 1;
     color: #999999;
+  }
+  .keep {
+    white-space: nowrap;
   }
   .link {
     background: none;
@@ -566,7 +573,7 @@
     position: relative;
   }
   .strip.bottom {
-    order: 3;
+    order: 4;
   }
   .strip-bg {
     position: absolute;
@@ -641,13 +648,11 @@
     text-transform: uppercase;
   }
   .lookahead {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 4;
+    /* A row of its own below the notes. The notes area gets shorter to make
+       room, so the notes are cut off above it instead of running underneath. */
+    order: 3;
+    flex: none;
     padding: 0.5rem 1rem 0.6rem;
-    background: color-mix(in srgb, var(--bg-color, #111111) 88%, transparent);
     border-top: 1px solid rgba(255, 255, 255, 0.2);
     color: var(--text-color, #ffffff);
     font-family: var(--font-family, sans-serif);
@@ -655,6 +660,7 @@
   }
   .lookahead-title {
     margin-bottom: 0.25rem;
+    line-height: 1.2;
     font-size: 0.8rem;
     letter-spacing: 0.08em;
     text-transform: uppercase;
@@ -666,6 +672,8 @@
     overflow: hidden;
     font-size: calc(var(--font-size, 32px) * 0.55);
     line-height: 1.35;
+    /* Always room for three lines, so the notes above do not jump around. */
+    height: calc(3 * 1.35 * var(--font-size, 32px) * 0.55);
     white-space: pre-line;
   }
   .dim {
