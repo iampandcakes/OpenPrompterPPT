@@ -1,11 +1,15 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import { listen } from "@tauri-apps/api/event";
+  import Presets from "$lib/Presets.svelte";
+  import HotkeyField from "$lib/HotkeyField.svelte";
   import {
     DEFAULTS,
     FONT_CHOICES,
     fontStack,
     loadSettings,
+    mergeSettings,
     saveSettings,
   } from "$lib/settings";
   import type { Settings } from "$lib/settings";
@@ -14,6 +18,7 @@
   let settings: Settings = { ...DEFAULTS };
   let loaded = false;
   let saveError = "";
+  let hotkeyWarnings: string[] = [];
   let folderFonts: string[] = [];
   let fontFolders: string[] = [];
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -22,8 +27,10 @@
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       saveSettings(value)
-        .then(() => {
+        .then(async () => {
           saveError = "";
+          // Check whether the clicker key (or any hotkey) could be set.
+          hotkeyWarnings = await invoke<string[]>("get_hotkey_warnings");
         })
         .catch((error) => {
           saveError = String(error);
@@ -62,6 +69,14 @@
       folderFonts = result.families;
       fontFolders = result.folders;
     });
+
+    // A preset (or an imported settings file) replaced the settings.
+    const unlisten = listen<unknown>("settings-replaced", (event) => {
+      settings = mergeSettings(event.payload);
+    });
+    return () => {
+      unlisten.then((fn) => fn());
+    };
   });
 </script>
 
@@ -71,6 +86,18 @@
   {#if saveError}
     <p class="error">Could not save: {saveError}</p>
   {/if}
+
+  <section>
+    <h2>Presets</h2>
+    <p class="note">
+      A preset remembers all your settings, such as text, colours and look
+      ahead, so you can switch with one key press or one OSC message. Press
+      Ctrl+Alt+1 for the first preset, 2 for the second, and so on. In
+      Companion, the path /prompter/preset/1 loads the first preset, and
+      /prompter/preset/2 the second.
+    </p>
+    <Presets {settings} />
+  </section>
 
   <section>
     <h2>Text</h2>
@@ -117,11 +144,11 @@
     <p class="note">The preview uses your real text size and line spacing.</p>
     <label>
       <span>Text size <em>{settings.fontSize}px</em></span>
-      <input type="range" min="12" max="120" step="1" bind:value={settings.fontSize} />
+      <input type="range" min="16" max="120" step="1" bind:value={settings.fontSize} />
     </label>
     <label>
       <span>Text opacity <em>{settings.textOpacity}%</em></span>
-      <input type="range" min="0" max="100" step="1" bind:value={settings.textOpacity} />
+      <input type="range" min="10" max="100" step="1" bind:value={settings.textOpacity} />
     </label>
     <label>
       <span>Line spacing <em>{settings.lineHeight}</em></span>
@@ -153,17 +180,17 @@
     <h2>Mirroring</h2>
     <label class="check">
       <input type="checkbox" bind:checked={settings.mirrorX} />
-      <span>Mirror left and right</span>
+      <span>Flip left and right</span>
     </label>
     <label class="check">
       <input type="checkbox" bind:checked={settings.mirrorY} />
-      <span>Mirror top and bottom</span>
+      <span>Flip top and bottom</span>
     </label>
     <label class="check">
       <input type="checkbox" bind:checked={settings.mirrorSettingsWindow} />
-      <span>Apply mirror to settings</span>
+      <span>Also flip this settings window the same way</span>
     </label>
-    <p class="note">Enable both Mirror settings to flip all text.</p>
+    <p class="note">Turn on both to turn everything upside down.</p>
   </section>
 
   <section>
@@ -210,13 +237,44 @@
     </label>
     <label>
       <span>Nudge distance <em>{settings.nudge}px</em></span>
-      <input type="range" min="10" max="600" step="10" bind:value={settings.nudge} />
+      <input type="range" min="20" max="600" step="10" bind:value={settings.nudge} />
     </label>
     <label>
       <span>Nudge smoothness <em>{settings.nudgeSmoothing}</em></span>
       <input type="range" min="1" max="20" step="1" bind:value={settings.nudgeSmoothing} />
     </label>
     <p class="note">A lower smoothness number gives a softer, longer glide.</p>
+  </section>
+
+  <section>
+    <h2>Clicker button</h2>
+    <p class="note">
+      Use a spare button on your clicker for scrolling. In the clicker's own
+      software, set that button to press a key nothing else uses, such as
+      F24, then choose the same key here. One press scrolls down, two quick
+      presses scroll up, and three go back to the top.
+    </p>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.clickerEnabled} />
+      <span>Use a clicker button for scrolling</span>
+    </label>
+    <div class="keyrow">
+      <span>Key</span>
+      <HotkeyField bind:value={settings.clickerKey} />
+    </div>
+    <label>
+      <span>Double-press speed <em>{settings.clickerDoubleMs} ms</em></span>
+      <input type="range" min="150" max="600" step="10" bind:value={settings.clickerDoubleMs} />
+    </label>
+    <p class="note">
+      A longer time makes double presses easier, but one press waits that long
+      before it scrolls.
+    </p>
+    {#if hotkeyWarnings.length > 0}
+      <p class="error">
+        Some hotkeys could not be set: {hotkeyWarnings.join("; ")}
+      </p>
+    {/if}
   </section>
 
   <section>
@@ -231,7 +289,7 @@
     </label>
     <label>
       <span>Look-ahead strength <em>{settings.lookAheadOpacity}%</em></span>
-      <input type="range" min="5" max="100" step="1" bind:value={settings.lookAheadOpacity} />
+      <input type="range" min="10" max="100" step="1" bind:value={settings.lookAheadOpacity} />
     </label>
   </section>
 
@@ -264,11 +322,11 @@
     </label>
     <label>
       <span>Height <em>{settings.stripHeight === 0 ? "off" : settings.stripHeight + "px"}</em></span>
-      <input type="range" min="0" max="350" step="10" bind:value={settings.stripHeight} />
+      <input type="range" min="0" max="600" step="10" bind:value={settings.stripHeight} />
     </label>
     <label>
       <span>Page scale / zoom <em>{settings.stripScale}%</em></span>
-      <input type="range" min="1" max="500" step="10" bind:value={settings.stripScale} />
+      <input type="range" min="10" max="200" step="5" bind:value={settings.stripScale} />
     </label>
     <p class="note">Adjust the scale if the page gets cut off or clipped.</p>
   </section>
@@ -281,12 +339,21 @@
     </label>
     <p class="note">Ctrl+Alt+H hides or shows the status line straight away.</p>
     <label class="check">
+      <input type="checkbox" bind:checked={settings.slideHotkeys} />
+      <span>Slide hotkeys: Ctrl+Alt+Left is the previous slide, Ctrl+Alt+Right is the next</span>
+    </label>
+    <p class="note">Turn these off if another program on this computer uses those keys.</p>
+    <label class="check">
       <input type="checkbox" bind:checked={settings.showBuilds} />
       <span>Show builds left (animation clicks on the slide)</span>
     </label>
     <label class="check">
       <input type="checkbox" bind:checked={settings.showConnectionLight} />
       <span>Show the PowerPoint connection light</span>
+    </label>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.showPresetName} />
+      <span>Show the loaded preset's name under the Settings link</span>
     </label>
     <label class="check">
       <input type="checkbox" bind:checked={settings.settingsOnTop} />
@@ -363,6 +430,12 @@
   }
   .error {
     color: #ff8080;
+  }
+  .keyrow {
+    display: flex;
+    align-items: center;
+    gap: 0.8rem;
+    margin-bottom: 0.8rem;
   }
   code {
     display: block;

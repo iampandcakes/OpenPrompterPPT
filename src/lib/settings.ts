@@ -45,6 +45,16 @@ export type Settings = {
   settingsOnTop: boolean; // keep the settings window on top
   showBuilds: boolean; // builds (animation clicks) left on the slide, in the top bar
   showConnectionLight: boolean; // the coloured dot showing the PowerPoint link
+  showPresetName: boolean; // the name of the loaded preset, under the Settings link
+
+  // Slide hotkeys: Ctrl+Alt+Left is the previous slide, Ctrl+Alt+Right the next.
+  slideHotkeys: boolean;
+
+  // Clicker button: a spare clicker button rebound to a key such as F24.
+  // One press scrolls down, two presses scroll up, three go to the top.
+  clickerEnabled: boolean;
+  clickerKey: string; // for example "F24"
+  clickerDoubleMs: number; // how quickly a second press must follow, in milliseconds
 
   // Look ahead: the next slide's notes
   lookAheadMode: "off" | "inline" | "strip"; // after the notes, in a strip, or off
@@ -62,7 +72,7 @@ export type Settings = {
 export const DEFAULTS: Settings = {
   fontFamily: "Segoe UI",
   customFont: "",
-  fontSize: 28,
+  fontSize: 32,
   lineHeight: 1.5,
   textColor: "#ffffff",
   textOpacity: 100,
@@ -85,13 +95,20 @@ export const DEFAULTS: Settings = {
   dimAmount: 50,
 
   defaultSpeed: 3,
-  nudge: 100,
-  nudgeSmoothing: 2,
+  nudge: 160,
+  nudgeSmoothing: 6,
 
   showBar: true,
-  settingsOnTop: true,
+  settingsOnTop: false,
   showBuilds: true,
   showConnectionLight: true,
+  showPresetName: false,
+
+  slideHotkeys: true,
+
+  clickerEnabled: false,
+  clickerKey: "F24",
+  clickerDoubleMs: 250,
 
   lookAheadMode: "inline",
   lookAheadOpacity: 45,
@@ -100,7 +117,7 @@ export const DEFAULTS: Settings = {
   stripUrl: "",
   stripPosition: "bottom",
   stripHeight: 200,
-  stripScale: 200,
+  stripScale: 100,
 };
 
 // Common fonts that come with Windows. Fonts you add to the "fonts" folder

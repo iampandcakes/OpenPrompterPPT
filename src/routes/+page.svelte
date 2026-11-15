@@ -39,6 +39,32 @@
   let notesHtml = "";
   let lastByType: Record<string, string> = {};
 
+  // The name of the preset that was loaded last (shown if switched on).
+  let presetName = "";
+  async function refreshPresetName() {
+    try {
+      const raw = (await invoke("get_presets")) as {
+        activeId?: string;
+        presets?: { id?: string; name?: string }[];
+      };
+      const found = (raw.presets ?? []).find((p) => p.id === raw.activeId);
+      presetName = found?.name ?? "";
+    } catch (error) {
+      presetName = "";
+    }
+  }
+
+  // A short message when a preset loads, such as "Preset: Speaker one".
+  let toast = "";
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  function showToast(text: string) {
+    toast = text;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toast = "";
+    }, 2500);
+  }
+
   // The text of the current slide's notes, and of the next slide's notes.
   let current: Paragraph[] = [];
   let ahead: { slide: number; plain: string; list: Paragraph[] } | null = null;
@@ -349,6 +375,7 @@
 
   onMount(() => {
     loadSettings().then(applySettings);
+    refreshPresetName();
     // Fonts from the "fonts" folder change the size of the text, so
     // measure again once they have loaded.
     loadFolderFonts().then(() => layout());
@@ -358,6 +385,12 @@
       listen<string>("control", handleControl),
       listen<boolean>("ontop", (event) => {
         onTop = event.payload;
+      }),
+      listen<string>("presets-active", () => refreshPresetName()),
+      listen<unknown>("presets-replaced", () => refreshPresetName()),
+      listen<unknown>("presets-changed", () => refreshPresetName()),
+      listen<string>("preset-applied", (event) => {
+        showToast("Preset: " + event.payload);
       }),
       listen<unknown>("settings-changed", (event) => {
         applySettings(mergeSettings(event.payload));
@@ -441,11 +474,16 @@
           {/if}
         {/if}
       </span>
-      <span>
-        <span class="keep">{playing ? "Playing" : "Paused"}</span>
-        &middot; <span class="keep">Speed {level}</span>
-        {#if onTop}&middot; <span class="keep">On-Top</span>{/if}
-        &middot; <button class="link keep" on:click={openSettings}>Settings</button>
+      <span class="right">
+        <span>
+          <span class="keep">{playing ? "Playing" : "Paused"}</span>
+          &middot; <span class="keep">Speed {level}</span>
+          {#if onTop}&middot; <span class="keep">On-Top</span>{/if}
+          &middot; <button class="link keep" on:click={openSettings}>Settings</button>
+        </span>
+        {#if s.showPresetName && presetName}
+          <span class="preset-name keep">{presetName}</span>
+        {/if}
       </span>
     </div>
   {/if}
@@ -493,6 +531,10 @@
       </div>
     </div>
   {/if}
+
+  {#if toast}
+    <div class="toast">{toast}</div>
+  {/if}
 </main>
 
 <style>
@@ -528,6 +570,16 @@
   .keep {
     white-space: nowrap;
   }
+  .right {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+  }
+  .preset-name {
+    margin-top: 0.15rem;
+    font-size: 0.9em;
+    opacity: 0.85;
+  }
   .link {
     background: none;
     border: none;
@@ -546,6 +598,20 @@
     background: #3a3a3a;
     color: #ffffff;
     text-decoration: none;
+  }
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 1.2rem;
+    transform: translateX(-50%);
+    z-index: 10;
+    padding: 0.4rem 1.1rem;
+    background: #3a3a3a;
+    color: #ffffff;
+    border-radius: 999px;
+    font-family: sans-serif;
+    font-size: 1rem;
+    pointer-events: none;
   }
   .light {
     display: inline-block;
@@ -690,11 +756,17 @@
   }
   .dim-top {
     top: 0;
-    height: var(--band-top, 0px);
+    /* Stops where the band starts, however thick the band is. */
+    height: calc(
+      var(--band-top, 0px) -
+        (var(--font-size, 32px) * var(--line-height, 1.5) * (var(--band-scale, 1) - 1)) / 2
+    );
   }
   .dim-bottom {
+    /* Starts where the band ends, however thick the band is. */
     top: calc(
-      var(--band-top, 0px) + var(--font-size, 32px) * var(--line-height, 1.5)
+      var(--band-top, 0px) +
+        (var(--font-size, 32px) * var(--line-height, 1.5) * (var(--band-scale, 1) + 1)) / 2
     );
     bottom: 0;
   }
