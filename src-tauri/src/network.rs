@@ -9,13 +9,21 @@
 //             host instead of running its own bridge, and sends slide
 //             commands (next, previous, go to) back to the host.
 //
-// They talk over a plain TCP connection, one line of JSON at a time (the same
-// lines the bridge prints). The display starts with a "hello" that carries
-// the pairing code. The host only accepts connections from addresses on a
-// local network, and only if the code matches.
+// They talk over a TCP connection, one line of JSON at a time (the same
+// lines the bridge prints). The host only accepts connections from addresses
+// on a local network.
 //
-// This is NOT encrypted. Anyone who can see the network traffic could read
-// the notes, so use a network you trust (ideally your own router or a cable).
+// The link is encrypted (see secure.rs). The pairing code is never sent:
+//
+//   display -> host   {"type":"hello","version":2,"pake":"..."}   (plain)
+//   host -> display   {"type":"hello2","version":2,"pake":"..."}  (plain)
+//
+// Those two lines let both laptops work out the same secret key, but only if
+// they used the same code. Everything after that is sealed, one message per
+// line: the display's first message says who it is, and the host's first
+// reply is "welcome". If either one cannot be opened, the codes differ.
+// Someone watching the network sees nothing readable, and cannot change,
+// repeat or reorder messages without the link ending.
 //
 // This file does not use Tauri. The rest of the app gives it "hooks" for
 // the few things it needs, which also lets it be tested on its own.
@@ -28,11 +36,18 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::secure::{Cipher, Handshake};
+
 pub const DEFAULT_PORT: u16 = 9100;
 pub const MIN_CODE_LENGTH: usize = 6;
 const MAX_CLIENTS: usize = 8;
-const MAX_HELLO_BYTES: u64 = 4096;
-const PROTOCOL_VERSION: u32 = 1;
+// The most a display may send the host in one line (before the link is trusted
+// and after: commands and pings are tiny).
+const MAX_HELLO_BYTES: u64 = 8192;
+// The most the host may send in one line (notes can be long). Sealed text is
+// twice as long as the message because it is written in hex.
+const MAX_FRAME_BYTES: u64 = 16 * 1024 * 1024;
+const PROTOCOL_VERSION: u32 = 2;
 
 // Too many wrong codes from one address locks that address out for a while.
 const MAX_FAILURES: u32 = 5;
@@ -69,11 +84,30 @@ const ROLE_DISPLAY: u8 = 2;
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static ROLE: AtomicU8 = AtomicU8::new(ROLE_STANDALONE);
 
+// The sending end of one encrypted link. The counter inside the cipher must
+// only ever be used by one writer at a time, so a Sender always sits behind
+// a lock (CLIENTS on the host, REMOTE on the display).
+struct Sender {
+    stream: TcpStream,
+    cipher: Cipher,
+}
+
+impl Sender {
+    fn send(&mut self, line: &str) -> std::io::Result<()> {
+        let sealed = self.cipher.seal(line);
+        self.stream.write_all(format!("{sealed}\n").as_bytes())
+    }
+
+    fn close(&self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+}
+
 struct Client {
     id: u64,
     #[allow(dead_code)]
     name: String,
-    stream: TcpStream,
+    sender: Sender,
 }
 
 static CLIENTS: Mutex<Vec<Client>> = Mutex::new(Vec::new());
@@ -81,7 +115,7 @@ static NEXT_CLIENT_ID: AtomicU64 = AtomicU64::new(1);
 // The latest line of each kind, so a display that joins late gets the
 // current slide straight away instead of waiting for the next change.
 static LAST_LINES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
-static REMOTE: Mutex<Option<TcpStream>> = Mutex::new(None);
+static REMOTE: Mutex<Option<Sender>> = Mutex::new(None);
 static STATUS: Mutex<String> = Mutex::new(String::new());
 static FAILURES: Mutex<Option<HashMap<IpAddr, (u32, Instant)>>> = Mutex::new(None);
 
@@ -251,12 +285,9 @@ pub fn broadcast(line: &str) {
 
     let mut clients = lock(&CLIENTS);
     clients.retain_mut(|client| {
-        let ok = client
-            .stream
-            .write_all(format!("{line}\n").as_bytes())
-            .is_ok();
+        let ok = client.sender.send(line).is_ok();
         if !ok {
-            let _ = client.stream.shutdown(std::net::Shutdown::Both);
+            client.sender.close();
         }
         ok
     });
@@ -326,6 +357,7 @@ fn handle_client(hooks: Hooks, stream: TcpStream, peer: SocketAddr, code: String
     };
     let mut reader = BufReader::new(reader_stream);
 
+    // Step 1 (plain): the display's half of the key exchange. No code in it.
     let hello = match read_limited_line(&mut reader, MAX_HELLO_BYTES) {
         Some(line) => line,
         None => return,
@@ -334,17 +366,58 @@ fn handle_client(hooks: Hooks, stream: TcpStream, peer: SocketAddr, code: String
         Ok(v) => v,
         Err(_) => return,
     };
-    let given = value.get("code").and_then(|c| c.as_str()).unwrap_or("");
-    let is_hello = value.get("type").and_then(|t| t.as_str()) == Some("hello");
-    if !is_hello || !same_code(given.trim(), code.trim()) {
-        record_failure(peer.ip());
-        thread::sleep(Duration::from_millis(500));
-        deny(&mut stream, "Wrong pairing code.");
+    if value.get("type").and_then(|t| t.as_str()) != Some("hello") {
         return;
     }
+    let their_half = match value.get("pake").and_then(|p| p.as_str()) {
+        Some(half) => half.to_string(),
+        None => {
+            // An older display that sends the code itself. Never accept that.
+            deny(
+                &mut stream,
+                "This display is running an older version. Update the app on both laptops.",
+            );
+            return;
+        }
+    };
+
+    // Step 2 (plain): our half. Then both sides can work out the same key,
+    // but only if the codes match.
+    let handshake = Handshake::start(&code, false);
+    let reply = format!(
+        "{{\"type\":\"hello2\",\"version\":{PROTOCOL_VERSION},\"pake\":{}}}\n",
+        json_string(&handshake.message)
+    );
+    if stream.write_all(reply.as_bytes()).is_err() {
+        return;
+    }
+    let mut session = match handshake.finish(&their_half) {
+        Ok(session) => session,
+        Err(_) => return,
+    };
+
+    // Step 3 (sealed): the display's first message. If it will not open, the
+    // display used a different code.
+    let first = match read_limited_line(&mut reader, MAX_HELLO_BYTES) {
+        Some(line) => line,
+        None => return,
+    };
+    let inner = session
+        .receive
+        .open(&first, MAX_HELLO_BYTES as usize)
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+    let inner = match inner {
+        Some(v) if v.get("type").and_then(|t| t.as_str()) == Some("hello") => v,
+        _ => {
+            record_failure(peer.ip());
+            thread::sleep(Duration::from_millis(500));
+            deny(&mut stream, "Wrong pairing code.");
+            return;
+        }
+    };
     clear_failures(peer.ip());
 
-    let name = value
+    let name = inner
         .get("name")
         .and_then(|n| n.as_str())
         .unwrap_or("Display")
@@ -366,11 +439,15 @@ fn handle_client(hooks: Hooks, stream: TcpStream, peer: SocketAddr, code: String
 
     {
         // Say welcome, send the current state, and add to the list under one
-        // lock, so nothing from the bridge slips in between.
+        // lock, so nothing from the bridge slips in between (the counter in the
+        // sender must also only have one writer at a time).
         let mut clients = lock(&CLIENTS);
-        let mut writer = writer;
-        let welcome = format!("{{\"type\":\"welcome\",\"version\":{PROTOCOL_VERSION}}}\n");
-        if writer.write_all(welcome.as_bytes()).is_err() {
+        let mut sender = Sender {
+            stream: writer,
+            cipher: session.send,
+        };
+        let welcome = format!("{{\"type\":\"welcome\",\"version\":{PROTOCOL_VERSION}}}");
+        if sender.send(&welcome).is_err() {
             return;
         }
         let replay: Vec<String> = lock(&LAST_LINES)
@@ -389,17 +466,18 @@ fn handle_client(hooks: Hooks, stream: TcpStream, peer: SocketAddr, code: String
             })
             .unwrap_or_default();
         for line in replay {
-            let _ = writer.write_all(format!("{line}\n").as_bytes());
+            let _ = sender.send(&line);
         }
         clients.push(Client {
             id,
             name: name.clone(),
-            stream: writer,
+            sender,
         });
     }
     set_status(&hooks, "host", "listening", &format!("{name} connected"));
 
     // The display sends a ping every few seconds, so silence means it is gone.
+    // A message that will not open (changed, repeated, out of order) ends the link.
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     loop {
         if GENERATION.load(Ordering::SeqCst) != generation {
@@ -409,7 +487,11 @@ fn handle_client(hooks: Hooks, stream: TcpStream, peer: SocketAddr, code: String
             Some(line) => line,
             None => break,
         };
-        let value: serde_json::Value = match serde_json::from_str(&line) {
+        let text = match session.receive.open(&line, MAX_HELLO_BYTES as usize) {
+            Some(text) => text,
+            None => break,
+        };
+        let value: serde_json::Value = match serde_json::from_str(&text) {
             Ok(v) => v,
             Err(_) => continue,
         };
@@ -425,7 +507,7 @@ fn handle_client(hooks: Hooks, stream: TcpStream, peer: SocketAddr, code: String
         let mut clients = lock(&CLIENTS);
         if let Some(position) = clients.iter().position(|c| c.id == id) {
             let gone = clients.remove(position);
-            let _ = gone.stream.shutdown(std::net::Shutdown::Both);
+            gone.sender.close();
         }
     }
     let detail = if client_count() == 0 {
@@ -484,12 +566,12 @@ pub fn run_host(hooks: Hooks, generation: u64, port: u16, code: String) {
 // is no connection.
 pub fn send_command(command: &str) -> bool {
     let mut remote = lock(&REMOTE);
-    if let Some(stream) = remote.as_mut() {
+    if let Some(sender) = remote.as_mut() {
         let line = format!(
-            "{{\"type\":\"command\",\"command\":{}}}\n",
+            "{{\"type\":\"command\",\"command\":{}}}",
             json_string(command)
         );
-        return stream.write_all(line.as_bytes()).is_ok();
+        return sender.send(&line).is_ok();
     }
     false
 }
@@ -562,10 +644,12 @@ pub fn run_display(hooks: Hooks, generation: u64, config: Config) {
             Ok(s) => s,
             Err(_) => continue,
         };
+
+        // Step 1 (plain): our half of the key exchange. The code is not sent.
+        let handshake = Handshake::start(config.code.trim(), true);
         let hello = format!(
-            "{{\"type\":\"hello\",\"version\":{PROTOCOL_VERSION},\"code\":{},\"name\":{}}}\n",
-            json_string(config.code.trim()),
-            json_string(&config.name)
+            "{{\"type\":\"hello\",\"version\":{PROTOCOL_VERSION},\"pake\":{}}}\n",
+            json_string(&handshake.message)
         );
         if writer.write_all(hello.as_bytes()).is_err() {
             sleep_while_alive(&alive, 2000);
@@ -581,8 +665,10 @@ pub fn run_display(hooks: Hooks, generation: u64, config: Config) {
                 continue;
             }
         };
-        match line_type(&first).as_deref() {
-            Some("welcome") => {}
+        let their_half = match line_type(&first).as_deref() {
+            Some("hello2") => serde_json::from_str::<serde_json::Value>(&first)
+                .ok()
+                .and_then(|v| v.get("pake").and_then(|p| p.as_str().map(String::from))),
             Some("denied") => {
                 let reason = serde_json::from_str::<serde_json::Value>(&first)
                     .ok()
@@ -592,14 +678,74 @@ pub fn run_display(hooks: Hooks, generation: u64, config: Config) {
                 sleep_while_alive(&alive, 4000);
                 continue;
             }
-            _ => {
+            Some("welcome") => {
+                tell("denied", "The host is running an older version. Update the app on both laptops.");
+                sleep_while_alive(&alive, 4000);
+                continue;
+            }
+            _ => None,
+        };
+        let their_half = match their_half {
+            Some(half) => half,
+            None => {
                 tell("lost", "That is not a teleprompter host");
                 sleep_while_alive(&alive, 3000);
                 continue;
             }
+        };
+        let mut session = match handshake.finish(&their_half) {
+            Ok(session) => session,
+            Err(_) => {
+                tell("lost", "That is not a teleprompter host");
+                sleep_while_alive(&alive, 3000);
+                continue;
+            }
+        };
+
+        // Step 2 (sealed): say who we are. The host can only open this if
+        // our code matches its code.
+        let mut sender = Sender {
+            stream: writer,
+            cipher: session.send,
+        };
+        let who = format!("{{\"type\":\"hello\",\"name\":{}}}", json_string(&config.name));
+        if sender.send(&who).is_err() {
+            sleep_while_alive(&alive, 2000);
+            continue;
         }
 
-        *lock(&REMOTE) = writer.try_clone().ok();
+        // Step 3: the host's sealed "welcome". If it opens, the host knew the
+        // code too, so this really is the right host. A host that did not
+        // like our code sends a plain "denied" instead.
+        let reply = match read_limited_line(&mut reader, MAX_FRAME_BYTES) {
+            Some(line) => line,
+            None => {
+                tell("lost", "The host did not answer");
+                sleep_while_alive(&alive, 2000);
+                continue;
+            }
+        };
+        if line_type(&reply).as_deref() == Some("denied") {
+            let reason = serde_json::from_str::<serde_json::Value>(&reply)
+                .ok()
+                .and_then(|v| v.get("reason").and_then(|r| r.as_str().map(String::from)))
+                .unwrap_or_else(|| "The host refused the connection".to_string());
+            tell("denied", &reason);
+            sleep_while_alive(&alive, 4000);
+            continue;
+        }
+        let welcomed = session
+            .receive
+            .open(&reply, MAX_FRAME_BYTES as usize)
+            .map(|text| line_type(&text).as_deref() == Some("welcome"))
+            .unwrap_or(false);
+        if !welcomed {
+            tell("denied", "Could not confirm the host. Check the pairing code.");
+            sleep_while_alive(&alive, 4000);
+            continue;
+        }
+
+        *lock(&REMOTE) = Some(sender);
         tell("connected", &format!("Linked to {}", config.address));
 
         // From here: pass lines to the page, and ping so the host knows we
@@ -613,8 +759,14 @@ pub fn run_display(hooks: Hooks, generation: u64, config: Config) {
                 Ok(0) => break,
                 Ok(_) => {
                     if buffer.ends_with('\n') {
-                        let line = buffer.trim().to_string();
+                        let sealed = buffer.trim().to_string();
                         buffer.clear();
+                        // Anything that will not open was changed, repeated or
+                        // not from the host, so the link ends.
+                        let line = match session.receive.open(&sealed, MAX_FRAME_BYTES as usize) {
+                            Some(line) => line,
+                            None => break,
+                        };
                         last_heard = Instant::now();
                         if !line.is_empty() && line_type(&line).as_deref() != Some("ping") {
                             (hooks.event)("bridge-event", &line);
@@ -626,9 +778,16 @@ pub fn run_display(hooks: Hooks, generation: u64, config: Config) {
                         || e.kind() == std::io::ErrorKind::TimedOut => {}
                 Err(_) => break,
             }
+            if buffer.len() as u64 > MAX_FRAME_BYTES {
+                break;
+            }
             if last_ping.elapsed() >= Duration::from_secs(3) {
                 last_ping = Instant::now();
-                if writer.write_all(b"{\"type\":\"ping\"}\n").is_err() {
+                let sent = match lock(&REMOTE).as_mut() {
+                    Some(sender) => sender.send("{\"type\":\"ping\"}").is_ok(),
+                    None => false,
+                };
+                if !sent {
                     break;
                 }
             }
@@ -660,12 +819,12 @@ fn sleep_while_alive(alive: &dyn Fn() -> bool, milliseconds: u64) {
 fn close_everything() {
     let mut clients = lock(&CLIENTS);
     for client in clients.iter() {
-        let _ = client.stream.shutdown(std::net::Shutdown::Both);
+        client.sender.close();
     }
     clients.clear();
     *lock(&LAST_LINES) = None;
-    if let Some(stream) = lock(&REMOTE).take() {
-        let _ = stream.shutdown(std::net::Shutdown::Both);
+    if let Some(sender) = lock(&REMOTE).take() {
+        sender.close();
     }
 }
 
@@ -775,6 +934,43 @@ mod tests {
         panic!("timed out waiting for: {what}");
     }
 
+    // A relay that sits between a display and the host and remembers every
+    // byte that passes, like someone listening on the WiFi.
+    fn recording_relay(host_port: u16) -> (u16, Arc<Mutex<Vec<u8>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let relay_port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorded = seen.clone();
+        thread::spawn(move || {
+            for incoming in listener.incoming() {
+                let Ok(from_display) = incoming else { return };
+                let Ok(to_host) = TcpStream::connect(("127.0.0.1", host_port)) else { return };
+                for (mut from, mut to) in [
+                    (from_display.try_clone().unwrap(), to_host.try_clone().unwrap()),
+                    (to_host, from_display),
+                ] {
+                    let recorded = recorded.clone();
+                    thread::spawn(move || {
+                        let mut chunk = [0u8; 4096];
+                        loop {
+                            match from.read(&mut chunk) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    recorded.lock().unwrap().extend_from_slice(&chunk[..n]);
+                                    if to.write_all(&chunk[..n]).is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        let _ = to.shutdown(std::net::Shutdown::Both);
+                    });
+                }
+            }
+        });
+        (relay_port, seen)
+    }
+
     // One test, because the host and display keep their state in globals.
     #[test]
     fn host_and_display_work_together() {
@@ -796,6 +992,17 @@ mod tests {
         // The bridge prints a slide before any display has joined.
         broadcast("{\"type\":\"slide\",\"mode\":\"show\",\"slide\":2,\"total\":9,\"notes\":\"Hi\"}");
         broadcast("{\"type\":\"clicks\",\"slide\":2,\"index\":1,\"count\":3}");
+
+        // An old-style display that sends the code itself is refused, and the
+        // code it sent is not accepted as a login.
+        {
+            let mut old = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            old.write_all(b"{\"type\":\"hello\",\"version\":1,\"code\":\"482913\",\"name\":\"Old\"}\n").unwrap();
+            let _ = old.set_read_timeout(Some(Duration::from_secs(3)));
+            let mut answer = String::new();
+            let _ = BufReader::new(old).read_line(&mut answer);
+            assert!(answer.contains("denied") && answer.contains("older version"), "got {answer:?}");
+        }
 
         // A wrong code is refused.
         let (wrong_hooks, wrong_events, _) = test_hooks();
@@ -828,7 +1035,8 @@ mod tests {
         broadcast("{\"type\":\"clicks\",\"slide\":2,\"index\":1,\"count\":3}");
 
         let (display_hooks, display_events, _) = test_hooks();
-        let config = Config { role: "display".into(), port, code: code.clone(),
+        let (relay_port, wire) = recording_relay(port);
+        let config = Config { role: "display".into(), port: relay_port, code: code.clone(),
                               address: "127.0.0.1".into(), name: "Laptop B".into() };
         {
             let h = display_hooks.clone();
@@ -856,6 +1064,17 @@ mod tests {
         wait_for("slide commands to arrive", || host_commands.lock().unwrap().len() >= 2);
         thread::sleep(Duration::from_millis(300));
         assert_eq!(*host_commands.lock().unwrap(), vec!["next".to_string(), "goto 7".to_string()]);
+
+        // Someone listening in on the network saw none of it.
+        {
+            let seen = String::from_utf8_lossy(&wire.lock().unwrap()).to_string();
+            assert!(seen.len() > 200, "the relay should have carried the whole conversation");
+            for secret in ["482913", "Laptop B", "Next", "notes", "slide", "clicks", "command", "welcome", "goto"] {
+                assert!(!seen.contains(secret), "the wire must not contain {secret:?}");
+            }
+            // Only the two plain handshake lines are readable.
+            assert!(seen.contains("\"pake\""));
+        }
 
         // Ending the generation closes the link.
         GENERATION.store(3, Ordering::SeqCst);

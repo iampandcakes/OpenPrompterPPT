@@ -728,8 +728,10 @@
 
     <p class="note">
       The two laptops must be on the same local network. Anything from outside your network is
-      refused. The link is not encrypted, so anyone who can see your network traffic could read
-      the notes. Use your own router or a network cable, and a code only you know.
+      refused. The link is encrypted: the pairing code is never sent over the network, and the
+      notes and commands cannot be read or changed by others on the same WiFi. Only people who
+      know the code can join, so keep it private. Both laptops must be running the same version
+      of the app.
     </p>
     <p class="note">
       The display's own hotkeys, Companion buttons and scrolling work as normal. Slide commands

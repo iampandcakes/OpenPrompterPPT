@@ -19,10 +19,19 @@ One laptop runs PowerPoint (the **host**). Another shows the notes (the **displa
 - Network settings belong to each laptop. Presets never change them.
 
 ## Security
+- The link is encrypted (ChaCha20-Poly1305). The pairing code is **never sent**: the laptops use
+  SPAKE2, a password-based key exchange, to agree a fresh secret for every connection, and that only
+  works if both have the same code. Someone watching the network cannot read the notes, cannot learn
+  the code from what they see, and cannot change, repeat or reorder messages (the link just ends).
 - Only addresses on a local network are accepted (192.168.x.x, 10.x.x.x, 172.16-31.x.x, link-local).
-- A wrong code is refused; five wrong codes lock that address out for a minute.
-- The link is NOT encrypted. Anyone who can see the network traffic can read the notes and the code.
-  Use your own router or a cable. Do not use public or venue WiFi.
+- A wrong code is refused; five wrong codes lock that address out for a minute. A rogue host that does
+  not know the code cannot pass itself off as yours, because the display checks the host's first reply.
+- Keep the code private. Anyone who knows it can connect as a display. Make a new one when you finish
+  a job (Settings > Network > "Make a new code").
+- What this does not do: hide that the app is running, or stop someone on the network from cutting the
+  link (it reconnects by itself). Some venue networks also block laptops from talking to each other
+  ("client isolation"). If so, use your own router or a cable between the two laptops.
+- Both laptops must run the same version. An older display is refused with a message saying so.
 
 ## Port
 The default is 9100 (TCP). Change it in Settings > Network if something else uses it.

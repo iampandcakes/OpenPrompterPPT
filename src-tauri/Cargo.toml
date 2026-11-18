@@ -26,6 +26,10 @@ tauri-plugin-shell = "2"
 tauri-plugin-global-shortcut = "2.4.1"
 rosc = "0.11.4"
 tauri-plugin-dialog = "2.8.4"
+spake2 = "0.4"
+chacha20poly1305 = "0.10"
+hkdf = "0.12"
+sha2 = "0.10"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

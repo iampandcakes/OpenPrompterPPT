@@ -3,6 +3,7 @@
 #![allow(non_snake_case)]
 
 mod network;
+mod secure;
 
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
