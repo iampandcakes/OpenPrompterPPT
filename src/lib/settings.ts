@@ -39,16 +39,48 @@ export type Settings = {
   defaultSpeed: number; // speed level, 1 to 30
   nudge: number; // pixels moved by the up and down controls
   nudgeSmoothing: number; // higher = snappier nudges
+  nudgeRepeatMs: number; // how often a held nudge key repeats, in milliseconds
 
   // Window
-  showBar: boolean; // the status line at the top
+  barPosition: "top" | "bottom" | "off"; // where the top bar goes, or off
+  keybinds: Record<string, string>; // keyboard shortcuts that differ from the standard ones
+  hotkeysEnabled: boolean; // off = this laptop registers no keyboard shortcuts at all
+  oscPort: number; // the port Companion / OSC messages are sent to (restart to change)
+  role: "standalone" | "host" | "display"; // this laptop's job in a two-laptop setup
+  networkPort: number; // the port the host listens on
+  hostAddress: string; // the host laptop's address (display laptops only)
+  pairingCode: string; // the shared code that lets a display connect
+  deviceName: string; // this laptop's name, shown on the host
   settingsOnTop: boolean; // keep the settings window on top
   showBuilds: boolean; // builds (animation clicks) left on the slide, in the top bar
   showConnectionLight: boolean; // the coloured dot showing the PowerPoint link
   showPresetName: boolean; // the name of the loaded preset, under the Settings link
+  keepOnTop: boolean; // the teleprompter window stays on top of other windows
+  showFocusIndicator: boolean; // shows whether PowerPoint is the window in focus
+  focusWarning: "off" | "top" | "bottom"; // a large bar over the notes when PowerPoint is not in focus
+  focusWarningScale: number; // percent
+  focusWarningColor: string; // background colour of the large bar
+  buildsDisplay: "auto" | "always"; // builds only when the slide has some, or always
+  buildsFormat: "of" | "left"; // "Build 2 of 5" or "3 Builds Left"
+  videoDisplay: "auto" | "always" | "off"; // video time in the top bar
+  videoScale: number; // percent
+  videoColor: string;
+  showClock: boolean; // the computer's time, in the top bar
+  clock24h: boolean; // 24 hour clock instead of AM and PM
+  clockSeconds: boolean; // show seconds on the clock
 
-  // Slide hotkeys: Ctrl+Alt+Left is the previous slide, Ctrl+Alt+Right the next.
-  slideHotkeys: boolean;
+  // Top bar sizes and colours. A colour of "" means the bar's normal colour.
+  barScale: number; // percent, for the whole top bar
+  slideInfoScale: number; // percent, for "Slide 3 of 10 ... Edit Mode"
+  slideInfoColor: string;
+  buildsScale: number; // percent, for "Builds Left"
+  buildsColor: string;
+  clockScale: number; // percent, for the clock
+  clockColor: string;
+
+  // Presets leave these settings alone: they are the same in every preset.
+  // Every other setting is remembered separately by each preset.
+  globalKeys: string[];
 
   // Clicker button: a spare clicker button rebound to a key such as F24.
   // One press scrolls down, two presses scroll up, three go to the top.
@@ -67,6 +99,9 @@ export type Settings = {
   stripPosition: "top" | "bottom" | "background";
   stripHeight: number; // pixels; 0 hides the strip
   stripScale: number; // zoom scale percentage for the iframe content (10% to 200%)
+  stripMarginLeft: number; // pixels of space left of the page
+  stripMarginRight: number; // pixels of space right of the page
+  stripOffsetX: number; // pixels to slide the page left (negative) or right (positive)
 };
 
 export const DEFAULTS: Settings = {
@@ -97,14 +132,52 @@ export const DEFAULTS: Settings = {
   defaultSpeed: 3,
   nudge: 160,
   nudgeSmoothing: 6,
+  nudgeRepeatMs: 140,
 
-  showBar: true,
-  settingsOnTop: false,
+  barPosition: "top",
+  keybinds: {},
+  hotkeysEnabled: true,
+  oscPort: 9000,
+  role: "standalone",
+  networkPort: 9100,
+  hostAddress: "",
+  pairingCode: "",
+  deviceName: "",
+  settingsOnTop: true,
   showBuilds: true,
   showConnectionLight: true,
   showPresetName: false,
+  keepOnTop: true,
+  showFocusIndicator: false,
+  focusWarning: "off",
+  focusWarningScale: 100,
+  focusWarningColor: "#ff4d00",
+  buildsDisplay: "auto",
+  buildsFormat: "of",
+  videoDisplay: "auto",
+  videoScale: 100,
+  videoColor: "",
+  showClock: false,
+  clock24h: true,
+  clockSeconds: false,
 
-  slideHotkeys: true,
+  barScale: 100,
+  slideInfoScale: 100,
+  slideInfoColor: "",
+  buildsScale: 100,
+  buildsColor: "",
+  clockScale: 100,
+  clockColor: "",
+
+  globalKeys: [
+    "mirrorX",
+    "mirrorY",
+    "keepOnTop",
+    "showPresetName",
+    "settingsOnTop",
+    "mirrorSettingsWindow",
+  ],
+
 
   clickerEnabled: false,
   clickerKey: "F24",
@@ -118,7 +191,122 @@ export const DEFAULTS: Settings = {
   stripPosition: "bottom",
   stripHeight: 200,
   stripScale: 100,
+  stripMarginLeft: 0,
+  stripMarginRight: 0,
+  stripOffsetX: 0,
 };
+
+// Plain-English names for every setting. They are used in the list of which
+// settings presets leave alone, and in "change one setting in every preset".
+export const SETTING_LABELS: Record<keyof Settings, string> = {
+  fontFamily: "Font",
+  customFont: "Other installed font",
+  fontSize: "Text size",
+  lineHeight: "Line spacing",
+  textColor: "Text colour",
+  textOpacity: "Text opacity",
+  backgroundColor: "Background colour",
+  backgroundOpacity: "Background window opacity",
+  marginLeft: "Left margin",
+  marginRight: "Right margin",
+  mirrorX: "Flip left and right",
+  mirrorY: "Flip top and bottom",
+  mirrorSettingsWindow: "Flip the settings window too",
+  bandEnabled: "Show the highlight band",
+  bandPosition: "Band position",
+  bandColor: "Band colour",
+  bandOpacity: "Band strength",
+  bandWidth: "Band width",
+  bandHeightScale: "Band thickness",
+  dimOutside: "Dim the text above and below",
+  dimAmount: "Dimming amount",
+  defaultSpeed: "Starting speed",
+  nudge: "Nudge distance",
+  nudgeSmoothing: "Nudge smoothness",
+  nudgeRepeatMs: "Held nudge repeat speed",
+  barPosition: "Top bar position",
+  keybinds: "Keyboard shortcuts",
+  hotkeysEnabled: "Keyboard shortcuts on this laptop",
+  oscPort: "OSC port",
+  role: "This laptop's job",
+  networkPort: "Network port",
+  hostAddress: "Host laptop address",
+  pairingCode: "Pairing code",
+  deviceName: "This laptop's name",
+  settingsOnTop: "Keep the settings window on top",
+  showBuilds: "Show builds left",
+  showConnectionLight: "Show the connection light",
+  showPresetName: "Show the preset name",
+  keepOnTop: "Keep the teleprompter on top",
+  showFocusIndicator: "Show whether PowerPoint is in focus",
+  focusWarning: "Large PowerPoint not in focus warning",
+  focusWarningScale: "Focus warning size",
+  focusWarningColor: "Focus warning colour",
+  buildsDisplay: "When to show builds",
+  buildsFormat: "Builds wording",
+  videoDisplay: "Video time",
+  videoScale: "Video time size",
+  videoColor: "Video time colour",
+  showClock: "Show the clock",
+  clock24h: "24 hour clock",
+  clockSeconds: "Clock seconds",
+  barScale: "Top bar size",
+  slideInfoScale: "Slide info size",
+  slideInfoColor: "Slide info colour",
+  buildsScale: "Builds left size",
+  buildsColor: "Builds left colour",
+  clockScale: "Clock size",
+  clockColor: "Clock colour",
+  globalKeys: "Which settings presets leave alone",
+  clickerEnabled: "Use the clicker button",
+  clickerKey: "Clicker key",
+  clickerDoubleMs: "Double-press speed",
+  lookAheadMode: "Look ahead mode",
+  lookAheadOpacity: "Look-ahead strength",
+  stripEnabled: "Show the web strip",
+  stripUrl: "Web strip address",
+  stripPosition: "Web strip position",
+  stripHeight: "Web strip height",
+  stripScale: "Web strip zoom",
+  stripMarginLeft: "Web strip left margin",
+  stripMarginRight: "Web strip right margin",
+  stripOffsetX: "Web strip horizontal offset",
+};
+
+// Settings that belong to this laptop, never to a preset.
+export const MACHINE_KEYS: string[] = [
+  "role",
+  "networkPort",
+  "hostAddress",
+  "pairingCode",
+  "deviceName",
+  "keybinds",
+  "hotkeysEnabled",
+  "oscPort",
+];
+
+// Every setting a preset can remember (all of them except the list of
+// settings presets leave alone, and the ones that belong to this laptop).
+export const PRESETTABLE_KEYS: string[] = Object.keys(SETTING_LABELS).filter(
+  (key) => key !== "globalKeys" && !MACHINE_KEYS.includes(key)
+);
+
+// Is this setting the same in every preset?
+export function isGlobal(globalKeys: string[], key: string): boolean {
+  return globalKeys.includes(key);
+}
+
+// Are all of these settings the same in every preset?
+export function allGlobal(globalKeys: string[], keys: string[]): boolean {
+  return keys.every((key) => globalKeys.includes(key));
+}
+
+// Returns a new list with these settings made global (the same in every
+// preset) or per preset (remembered by each preset).
+export function withScope(globalKeys: string[], keys: string[], makeGlobal: boolean): string[] {
+  const rest = globalKeys.filter((key) => !keys.includes(key));
+  return makeGlobal ? [...rest, ...keys] : rest;
+}
 
 // Common fonts that come with Windows. Fonts you add to the "fonts" folder
 // (see src/lib/fonts.ts) are listed separately, above these.
@@ -145,6 +333,22 @@ export function mergeSettings(saved: unknown): Settings {
       if (!("marginRight" in old)) merged.marginRight = old.marginX;
     }
     delete (merged as Record<string, unknown>).marginX;
+
+    // Older settings files had a tick box for the top bar ("showBar").
+    if ("showBar" in old && !("barPosition" in old)) {
+      merged.barPosition = old.showBar === false ? "off" : "top";
+    }
+    delete (merged as Record<string, unknown>).showBar;
+
+    // Older settings had one switch for the two slide keys. Now each
+    // shortcut can be changed, so "off" becomes "no key" for both.
+    if (old.slideHotkeys === false) {
+      const keys: Record<string, string> = { ...(merged.keybinds ?? {}) };
+      if (!("slide:previous" in keys)) keys["slide:previous"] = "";
+      if (!("slide:next" in keys)) keys["slide:next"] = "";
+      merged.keybinds = keys;
+    }
+    delete (merged as Record<string, unknown>).slideHotkeys;
   }
   return merged;
 }

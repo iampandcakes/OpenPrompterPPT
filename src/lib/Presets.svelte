@@ -3,6 +3,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import HotkeyField from "$lib/HotkeyField.svelte";
+  import { isGlobal, PRESETTABLE_KEYS, SETTING_LABELS } from "$lib/settings";
   import type { Settings } from "$lib/settings";
 
   // The settings as they are right now, so "Save current settings here"
@@ -30,6 +31,7 @@
   let warnings: string[] = [];
   let message = "";
   let confirmDeleteId = "";
+  let bulkKey = "fontSize";
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   let confirmTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -144,6 +146,36 @@
     message = "";
   }
 
+  // Copies the current value of one setting into every preset.
+  // Settings that belong together are copied together.
+  const BULK_GROUPS: Record<string, { label: string; keys: string[] }> = {
+    "group:mirror": {
+      label: "Mirroring (flip left/right and top/bottom)",
+      keys: ["mirrorX", "mirrorY"],
+    },
+  };
+
+  function copyToAll() {
+    const group = BULK_GROUPS[bulkKey];
+    const keys = group ? group.keys : [bulkKey];
+    const label = group ? group.label : SETTING_LABELS[bulkKey as keyof Settings];
+    for (const preset of file.presets) {
+      const changed = { ...preset.settings };
+      for (const key of keys) {
+        changed[key] = (settings as Record<string, unknown>)[key];
+      }
+      preset.settings = changed;
+    }
+    file = file;
+    message = '"' + label + '" is now saved the same in all ' + file.presets.length + " presets.";
+    if (keys.some((key) => isGlobal(settings.globalKeys, key))) {
+      message +=
+        " It is also set to be the same in every preset, so loading a preset leaves it alone.";
+    }
+    // Save straight away, so a preset loaded right after sees the change.
+    saveNow();
+  }
+
   async function transfer(command: string, kind: string) {
     try {
       message = await invoke<string>(command, { kind });
@@ -230,6 +262,19 @@
   >
     + Add a preset ({file.presets.length} of {MAX_PRESETS})
   </button>
+
+  <div class="bulk">
+    <span class="label">Change one setting in every preset</span>
+    <div class="bulk-row">
+      <select bind:value={bulkKey}>
+        <option value="group:mirror">{BULK_GROUPS["group:mirror"].label}</option>
+        {#each PRESETTABLE_KEYS as key}
+          <option value={key}>{SETTING_LABELS[key as keyof Settings]}</option>
+        {/each}
+      </select>
+      <button type="button" on:click={copyToAll}>Copy my current value into all presets</button>
+    </div>
+  </div>
 
   <div class="transfer">
     <button type="button" on:click={() => transfer("export_json", "presets")}>
@@ -340,6 +385,24 @@
   }
   .add {
     align-self: flex-start;
+  }
+  .bulk {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+  .bulk-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+  select {
+    padding: 0.35rem 0.5rem;
+    background: #2c2c2e;
+    color: inherit;
+    border: 1px solid #48484a;
+    border-radius: 4px;
+    font: inherit;
   }
   .transfer {
     display: flex;

@@ -1,16 +1,24 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import Presets from "$lib/Presets.svelte";
   import HotkeyField from "$lib/HotkeyField.svelte";
+  import OptionalColor from "$lib/OptionalColor.svelte";
+  import ScopeToggle from "$lib/ScopeToggle.svelte";
+  import KeybindList from "$lib/KeybindList.svelte";
   import {
     DEFAULTS,
     FONT_CHOICES,
+    MACHINE_KEYS,
     fontStack,
+    isGlobal,
     loadSettings,
     mergeSettings,
+    PRESETTABLE_KEYS,
+    SETTING_LABELS,
     saveSettings,
+    withScope,
   } from "$lib/settings";
   import type { Settings } from "$lib/settings";
   import { loadFolderFonts } from "$lib/fonts";
@@ -56,8 +64,141 @@
       ");"
     : "";
 
+  // Ticks and unticks one setting in the list of settings presets leave alone.
+  function toggleGlobal(key: string) {
+    settings.globalKeys = withScope(settings.globalKeys, [key], !isGlobal(settings.globalKeys, key));
+  }
+
+  // The sections shown in the menu on the left. "words" are extra search
+  // words, so searching "flip" finds Mirroring and so on.
+  const SECTIONS = [
+    { id: "presets", name: "Presets", words: "preset hotkey osc companion speaker save load" },
+    { id: "text", name: "Text", words: "font size colour color opacity margin spacing background" },
+    { id: "mirroring", name: "Mirroring", words: "mirror flip reverse upside down" },
+    { id: "reading", name: "Reading line", words: "band highlight dim line" },
+    { id: "scrolling", name: "Scrolling", words: "speed nudge smooth scroll hold" },
+    { id: "clicker", name: "Clicker button", words: "clicker f24 key double press" },
+    { id: "lookahead", name: "Look ahead", words: "next slide notes" },
+    { id: "strip", name: "Web strip", words: "web page timer ontime url iframe margin offset" },
+    { id: "topbar", name: "Top bar", words: "status clock time size colour builds slide info video bar position top bottom" },
+    { id: "keys", name: "Keyboard", words: "shortcuts hotkeys keybinds keys rebind clicker osc companion port import export" },
+    { id: "network", name: "Network", words: "two laptops host display pairing code address port remote cross computer wifi ethernet" },
+    { id: "window", name: "Window", words: "on top focus warning clicker light connection status line hotkeys icon" },
+  ];
+
+  let active = "presets";
+  let query = "";
+  let noMatches = false;
+  let content: HTMLElement | undefined;
+
+  function goTo(id: string) {
+    query = "";
+    active = id;
+    if (content) content.scrollTop = 0;
+  }
+
+  // Shows only the active section, or, while searching, only the settings
+  // that match what was typed.
+  function refresh() {
+    if (!content) return;
+    const words = query.trim().toLowerCase().split(/\s+/).filter((w) => w.length > 0);
+    const sections = Array.from(content.querySelectorAll<HTMLElement>("section.sec"));
+    let anyShown = false;
+
+    for (const section of sections) {
+      const info = SECTIONS.find((item) => item.id === section.dataset.id);
+      const children = Array.from(section.children) as HTMLElement[];
+
+      if (words.length === 0) {
+        const show = section.dataset.id === active;
+        section.style.display = show ? "" : "none";
+        for (const child of children) child.style.display = "";
+        if (show) anyShown = true;
+        continue;
+      }
+
+      // Does the section's own name or word list match every word?
+      const sectionText = ((info?.name ?? "") + " " + (info?.words ?? "")).toLowerCase();
+      const sectionMatches = words.every((w) => sectionText.includes(w));
+
+      // Settings whose own name matches are shown. If none match, the
+      // section's name and extra words can still bring the whole section up.
+      const matchFlags = children.map((child) => {
+        if (child.tagName === "H2") return false;
+        const label = child.tagName === "LABEL" ? child.querySelector("span") : null;
+        let text = ((label ? label.textContent : child.textContent) ?? "").toLowerCase();
+        // The preset list and the "same in every preset" list hold lots of
+        // text from other settings, so only a few words stand for each.
+        if (child.classList.contains("presets")) {
+          text = "preset presets hotkey osc address save load export import copy change one setting";
+        } else if (child.classList.contains("scope-list")) {
+          text = "which settings are the same in every preset global";
+        }
+        return words.every((w) => text.includes(w));
+      });
+      const anyChildMatches = matchFlags.some((flag) => flag);
+
+      let shownChildren = 0;
+      children.forEach((child, index) => {
+        if (child.tagName === "H2") return;
+        const show = anyChildMatches ? matchFlags[index] : sectionMatches;
+        child.style.display = show ? "" : "none";
+        if (show) shownChildren += 1;
+      });
+      const showSection = shownChildren > 0;
+      section.style.display = showSection ? "" : "none";
+      if (showSection) anyShown = true;
+    }
+    noMatches = words.length > 0 && !anyShown;
+  }
+
+  // Shows the right settings, then starts at the top so the first match is
+  // what you see. (This is a separate function on purpose: changing
+  // "content" inside the $: block below would make it run forever.)
+  function refreshAndScroll() {
+    refresh();
+    if (content) content.scrollTop = 0;
+  }
+
+  $: {
+    query;
+    active;
+    loaded;
+    tick().then(refreshAndScroll);
+  }
+
   function resetAll() {
-    settings = { ...DEFAULTS };
+    // This laptop's network details stay, so a reset does not undo pairing.
+    const kept: Record<string, unknown> = {};
+    for (const key of MACHINE_KEYS) {
+      kept[key] = (settings as Record<string, unknown>)[key];
+    }
+    settings = { ...DEFAULTS, ...kept } as Settings;
+  }
+
+  // The two-laptop link (see "Network" below).
+  type NetStatus = { role: string; state: string; detail: string; clients: number };
+  let netStatus: NetStatus = { role: "standalone", state: "off", detail: "", clients: 0 };
+  let thisAddress = "";
+  let showCode = false;
+
+  function readNetStatus(raw: unknown) {
+    try {
+      netStatus = typeof raw === "string" ? JSON.parse(raw) : (raw as NetStatus);
+    } catch {
+      // keep the old status
+    }
+  }
+
+  // A code that is easy to read out and type: no 0/O or 1/I.
+  function makeCode() {
+    const letters = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const bytes = new Uint8Array(8);
+    crypto.getRandomValues(bytes);
+    let code = "";
+    for (const b of bytes) code += letters[b % letters.length];
+    settings.pairingCode = code;
+    showCode = true;
   }
 
   onMount(() => {
@@ -70,24 +211,58 @@
       fontFolders = result.folders;
     });
 
+    invoke<string>("get_network_status").then(readNetStatus);
+    invoke<{ addresses: string[]; name: string }>("get_network_info").then((info) => {
+      thisAddress = info && info.addresses && info.addresses.length > 0 ? info.addresses[0] : "";
+    });
+
     // A preset (or an imported settings file) replaced the settings.
     const unlisten = listen<unknown>("settings-replaced", (event) => {
       settings = mergeSettings(event.payload);
     });
+    const unlistenNet = listen<string>("net-status", (event) => readNetStatus(event.payload));
     return () => {
       unlisten.then((fn) => fn());
+      unlistenNet.then((fn) => fn());
     };
   });
 </script>
 
-<main style={mirrorStyle}>
-  <h1>Teleprompter settings</h1>
+<div class="layout" style={mirrorStyle}>
+<nav>
+  <h1>Settings</h1>
+  <input
+    class="search"
+    type="search"
+    placeholder="Search settings..."
+    bind:value={query}
+  />
+  <ul>
+    {#each SECTIONS as item}
+      <li>
+        <button
+          type="button"
+          class:current={query.trim() === "" && active === item.id}
+          on:click={() => goTo(item.id)}
+        >
+          {item.name}
+        </button>
+      </li>
+    {/each}
+  </ul>
+  <button class="reset" on:click={resetAll}>Reset everything to defaults</button>
+</nav>
+
+<main bind:this={content}>
   <p class="note">Changes apply to the teleprompter straight away.</p>
   {#if saveError}
     <p class="error">Could not save: {saveError}</p>
   {/if}
+  {#if noMatches}
+    <p class="note">No settings match "{query}".</p>
+  {/if}
 
-  <section>
+  <section class="sec" data-id="presets">
     <h2>Presets</h2>
     <p class="note">
       A preset remembers all your settings, such as text, colours and look
@@ -97,9 +272,30 @@
       /prompter/preset/2 the second.
     </p>
     <Presets {settings} />
+    <details class="scope-list">
+      <summary>Choose which settings are the same in every preset</summary>
+      <p class="note">
+        Ticked settings are the same in every preset, so loading a preset
+        leaves them alone. Unticked settings are remembered separately by
+        each preset. You can also switch a few of the common ones next to
+        their own controls.
+      </p>
+      <div class="checks">
+        {#each PRESETTABLE_KEYS as key}
+          <label class="check">
+            <input
+              type="checkbox"
+              checked={isGlobal(settings.globalKeys, key)}
+              on:change={() => toggleGlobal(key)}
+            />
+            <span>{SETTING_LABELS[key as keyof typeof SETTING_LABELS]}</span>
+          </label>
+        {/each}
+      </div>
+    </details>
   </section>
 
-  <section>
+  <section class="sec" data-id="text">
     <h2>Text</h2>
     <label>
       <span>Font</span>
@@ -176,7 +372,7 @@
     </label>
   </section>
 
-  <section>
+  <section class="sec" data-id="mirroring">
     <h2>Mirroring</h2>
     <label class="check">
       <input type="checkbox" bind:checked={settings.mirrorX} />
@@ -191,9 +387,13 @@
       <span>Also flip this settings window the same way</span>
     </label>
     <p class="note">Turn on both to turn everything upside down.</p>
+    <div class="scope-row">
+      <span>Mirroring is</span>
+      <ScopeToggle keys={["mirrorX", "mirrorY"]} bind:globalKeys={settings.globalKeys} />
+    </div>
   </section>
 
-  <section>
+  <section class="sec" data-id="reading">
     <h2>Reading line</h2>
     <label class="check">
       <input type="checkbox" bind:checked={settings.bandEnabled} />
@@ -229,7 +429,7 @@
     </label>
   </section>
 
-  <section>
+  <section class="sec" data-id="scrolling">
     <h2>Scrolling</h2>
     <label>
       <span>Starting speed <em>level {settings.defaultSpeed}</em></span>
@@ -244,9 +444,16 @@
       <input type="range" min="1" max="20" step="1" bind:value={settings.nudgeSmoothing} />
     </label>
     <p class="note">A lower smoothness number gives a softer, longer glide.</p>
+    <label>
+      <span>Held nudge repeat <em>every {settings.nudgeRepeatMs} ms</em></span>
+      <input type="range" min="60" max="400" step="10" bind:value={settings.nudgeRepeatMs} />
+    </label>
+    <p class="note">
+      Hold Ctrl+Alt+Up or Ctrl+Alt+Down to keep nudging. A lower number
+      repeats faster.</p>
   </section>
 
-  <section>
+  <section class="sec" data-id="clicker">
     <h2>Clicker button</h2>
     <p class="note">
       Use a spare button on your clicker for scrolling. In the clicker's own
@@ -277,7 +484,7 @@
     {/if}
   </section>
 
-  <section>
+  <section class="sec" data-id="lookahead">
     <h2>Look ahead</h2>
     <label>
       <span>Show the next slide's notes</span>
@@ -293,7 +500,7 @@
     </label>
   </section>
 
-  <section>
+  <section class="sec" data-id="strip">
     <h2>Web strip</h2>
     <p class="note">
       Shows any web page, such as a timer, clock or cue display, in a strip
@@ -329,20 +536,219 @@
       <input type="range" min="10" max="200" step="5" bind:value={settings.stripScale} />
     </label>
     <p class="note">Adjust the scale if the page gets cut off or clipped.</p>
+    <label>
+      <span>Left margin <em>{settings.stripMarginLeft}px</em></span>
+      <input type="range" min="0" max="950" step="5" bind:value={settings.stripMarginLeft} />
+    </label>
+    <label>
+      <span>Right margin <em>{settings.stripMarginRight}px</em></span>
+      <input type="range" min="0" max="950" step="5" bind:value={settings.stripMarginRight} />
+    </label>
+    <label>
+      <span>Horizontal offset <em>{settings.stripOffsetX}px</em></span>
+      <input type="range" min="-600" max="600" step="5" bind:value={settings.stripOffsetX} />
+    </label>
+    <p class="note">
+      Large margins squeeze the page, but it always keeps at least 20px of width.</p>
+    <p class="note">
+      The offset slides the page left (negative) or right (positive) inside
+      the strip, which is handy for cropping or lining up a timer.</p>
   </section>
 
-  <section>
+  <section class="sec" data-id="topbar">
+    <h2>Top bar</h2>
+    <label>
+      <span>Whole top bar size <em>{settings.barScale}%</em></span>
+      <input type="range" min="50" max="300" step="5" bind:value={settings.barScale} />
+    </label>
+
+    <h3>Slide info</h3>
+    <p class="note">The big "SLIDE 3 of 10" and the mode ("Show Mode").</p>
+    <label>
+      <span>Size <em>{settings.slideInfoScale}%</em></span>
+      <input type="range" min="50" max="300" step="5" bind:value={settings.slideInfoScale} />
+    </label>
+    <div class="keyrow">
+      <span>Colour</span>
+      <OptionalColor bind:value={settings.slideInfoColor} />
+    </div>
+
+    <h3>Builds</h3>
+    <label>
+      <span>When to show builds</span>
+      <select bind:value={settings.buildsDisplay}>
+        <option value="auto">Only when the slide has builds</option>
+        <option value="always">Always (Build 0 of 0 when there are none)</option>
+      </select>
+    </label>
+    <label>
+      <span>Wording</span>
+      <select bind:value={settings.buildsFormat}>
+        <option value="of">Build 2 of 5</option>
+        <option value="left">3 Builds Left</option>
+      </select>
+    </label>
+    <label>
+      <span>Size <em>{settings.buildsScale}%</em></span>
+      <input type="range" min="50" max="300" step="5" bind:value={settings.buildsScale} />
+    </label>
+    <div class="keyrow">
+      <span>Colour</span>
+      <OptionalColor bind:value={settings.buildsColor} />
+    </div>
+
+    <h3>Video time</h3>
+    <label>
+      <span>Show video time</span>
+      <select bind:value={settings.videoDisplay}>
+        <option value="auto">Only when the slide has a video</option>
+        <option value="always">Always (Not Playing, Remaining 0:00)</option>
+        <option value="off">Off</option>
+      </select>
+    </label>
+    <label>
+      <span>Size <em>{settings.videoScale}%</em></span>
+      <input type="range" min="50" max="300" step="5" bind:value={settings.videoScale} />
+    </label>
+    <div class="keyrow">
+      <span>Colour</span>
+      <OptionalColor bind:value={settings.videoColor} />
+    </div>
+
+    <h3>Clock</h3>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.showClock} />
+      <span>Show this computer's time in the top bar</span>
+    </label>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.clock24h} />
+      <span>24 hour clock</span>
+    </label>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.clockSeconds} />
+      <span>Show seconds</span>
+    </label>
+    <label>
+      <span>Size <em>{settings.clockScale}%</em></span>
+      <input type="range" min="50" max="300" step="5" bind:value={settings.clockScale} />
+    </label>
+    <div class="keyrow">
+      <span>Colour</span>
+      <OptionalColor bind:value={settings.clockColor} />
+    </div>
+  </section>
+
+  <section class="sec" data-id="keys">
+    <h2>Keyboard</h2>
+    <p class="note">
+      Click a shortcut, then press the keys you want. Backspace clears it, Esc cancels. These
+      belong to this laptop: presets never change them, which suits a host and a display that
+      need different keys. Export them to copy the same set to another laptop.
+    </p>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.hotkeysEnabled} />
+      <span>Use keyboard shortcuts on this laptop</span>
+    </label>
+    <p class="note">
+      Turn this off to stop the app taking any keys (the clicker button and preset hotkeys too).
+      It is useful when two copies of the app run on one computer.
+    </p>
+    {#if settings.hotkeysEnabled}
+      <KeybindList bind:keybinds={settings.keybinds} clickerKey={settings.clickerEnabled ? settings.clickerKey : ""} />
+    {/if}
+    <label>
+      <span>OSC port for Companion (restart the app after changing)</span>
+      <input type="number" min="1024" max="65535" bind:value={settings.oscPort} />
+    </label>
+  </section>
+
+  <section class="sec" data-id="network">
+    <h2>Network</h2>
+    <p class="note">
+      Use two laptops: one runs PowerPoint (the host), the other shows the notes (the display).
+      Leave this on "One laptop" if you only use one.
+    </p>
+    <label>
+      <span>This laptop's job</span>
+      <select bind:value={settings.role}>
+        <option value="standalone">One laptop (PowerPoint and notes here)</option>
+        <option value="host">Host: runs PowerPoint and sends the notes</option>
+        <option value="display">Display: shows the notes from the host</option>
+      </select>
+    </label>
+
+    {#if settings.role === "host"}
+      <div class="keyrow">
+        <span>Tell the display this address</span>
+        <code>{thisAddress || "not found - is this laptop on a network?"}</code>
+      </div>
+      <label>
+        <span>Port</span>
+        <input type="number" min="1024" max="65535" bind:value={settings.networkPort} />
+      </label>
+      <label>
+        <span>Pairing code (at least 6 characters)</span>
+        <input type={showCode ? "text" : "password"} bind:value={settings.pairingCode} />
+      </label>
+      <div class="keyrow">
+        <button type="button" on:click={makeCode}>Make a new code</button>
+        <button type="button" on:click={() => (showCode = !showCode)}>
+          {showCode ? "Hide the code" : "Show the code"}
+        </button>
+      </div>
+    {:else if settings.role === "display"}
+      <label>
+        <span>Host laptop address</span>
+        <input type="text" placeholder="for example 192.168.1.20" bind:value={settings.hostAddress} />
+      </label>
+      <label>
+        <span>Port</span>
+        <input type="number" min="1024" max="65535" bind:value={settings.networkPort} />
+      </label>
+      <label>
+        <span>Pairing code</span>
+        <input type={showCode ? "text" : "password"} bind:value={settings.pairingCode} />
+      </label>
+      <div class="keyrow">
+        <button type="button" on:click={() => (showCode = !showCode)}>
+          {showCode ? "Hide the code" : "Show the code"}
+        </button>
+      </div>
+      <label>
+        <span>This laptop's name (shown on the host)</span>
+        <input type="text" bind:value={settings.deviceName} />
+      </label>
+    {/if}
+
+    {#if settings.role !== "standalone"}
+      <p class="status-line" class:good={netStatus.state === "connected" || (netStatus.role === "host" && netStatus.state === "listening")} class:bad={netStatus.state === "denied" || netStatus.state === "error" || netStatus.state === "lost"}>
+        {netStatus.detail || "Starting..."}
+      </p>
+    {/if}
+
+    <p class="note">
+      The two laptops must be on the same local network. Anything from outside your network is
+      refused. The link is not encrypted, so anyone who can see your network traffic could read
+      the notes. Use your own router or a network cable, and a code only you know.
+    </p>
+    <p class="note">
+      The display's own hotkeys, Companion buttons and scrolling work as normal. Slide commands
+      (next, previous, go to) are sent to the host. Network settings stay with this laptop, so
+      presets never change them.
+    </p>
+  </section>
+
+  <section class="sec" data-id="window">
     <h2>Window</h2>
-    <label class="check">
-      <input type="checkbox" bind:checked={settings.showBar} />
-      <span>Show the status line at the top</span>
+    <label>
+      <span>Top bar position</span>
+      <select bind:value={settings.barPosition}>
+        <option value="top">At the top</option>
+        <option value="bottom">At the bottom</option>
+        <option value="off">Off</option>
+      </select>
     </label>
-    <p class="note">Ctrl+Alt+H hides or shows the status line straight away.</p>
-    <label class="check">
-      <input type="checkbox" bind:checked={settings.slideHotkeys} />
-      <span>Slide hotkeys: Ctrl+Alt+Left is the previous slide, Ctrl+Alt+Right is the next</span>
-    </label>
-    <p class="note">Turn these off if another program on this computer uses those keys.</p>
+    <p class="note">The shortcut for showing or hiding the top bar is in the Keyboard section.</p>
     <label class="check">
       <input type="checkbox" bind:checked={settings.showBuilds} />
       <span>Show builds left (animation clicks on the slide)</span>
@@ -354,15 +760,45 @@
     <label class="check">
       <input type="checkbox" bind:checked={settings.showPresetName} />
       <span>Show the loaded preset's name under the Settings link</span>
+      <ScopeToggle keys={["showPresetName"]} bind:globalKeys={settings.globalKeys} />
     </label>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.keepOnTop} />
+      <span>Keep the teleprompter window on top of other windows</span>
+      <ScopeToggle keys={["keepOnTop"]} bind:globalKeys={settings.globalKeys} />
+    </label>
+    <p class="note">Ctrl+Alt+T switches this on and off.</p>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.showFocusIndicator} />
+      <span>Show whether PowerPoint is the window in focus</span>
+    </label>
+    <p class="note">
+      If PowerPoint is not in focus, your clicker will not change slides.</p>
+    <label>
+      <span>Large "PowerPoint not in focus" warning</span>
+      <select bind:value={settings.focusWarning}>
+        <option value="off">Off</option>
+        <option value="bottom">Over the bottom of the notes</option>
+        <option value="top">Over the top of the notes</option>
+      </select>
+    </label>
+    <label>
+      <span>Warning size <em>{settings.focusWarningScale}%</em></span>
+      <input type="range" min="40" max="300" step="5" bind:value={settings.focusWarningScale} />
+    </label>
+    <div class="keyrow">
+      <span>Warning colour</span>
+      <input type="color" bind:value={settings.focusWarningColor} />
+    </div>
     <label class="check">
       <input type="checkbox" bind:checked={settings.settingsOnTop} />
       <span>Keep this settings window on top</span>
+      <ScopeToggle keys={["settingsOnTop"]} bind:globalKeys={settings.globalKeys} />
     </label>
   </section>
 
-  <button class="reset" on:click={resetAll}>Reset everything to defaults</button>
 </main>
+</div>
 
 <style>
   :global(html),
@@ -373,10 +809,71 @@
     font-family: "Segoe UI", sans-serif;
     font-size: 14px;
   }
+  .layout {
+    display: flex;
+    height: 100vh;
+    overflow: hidden;
+  }
+  nav {
+    flex: none;
+    width: 190px;
+    box-sizing: border-box;
+    padding: 1rem 0.75rem;
+    background: #232326;
+    border-right: 1px solid #3a3a3c;
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    overflow-y: auto;
+  }
+  nav h1 {
+    margin: 0;
+  }
+  nav ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  nav li button {
+    width: 100%;
+    text-align: left;
+    padding: 0.5rem 0.6rem;
+    background: none;
+    color: inherit;
+    border: 0;
+    border-radius: 4px;
+    font: inherit;
+    cursor: pointer;
+  }
+  nav li button:hover {
+    background: #2c2c2e;
+  }
+  nav li button.current {
+    background: #0a4a8a;
+    color: #fff;
+  }
+  .search {
+    padding: 0.4rem 0.5rem;
+    background: #2c2c2e;
+    color: inherit;
+    border: 1px solid #48484a;
+    border-radius: 4px;
+    font: inherit;
+  }
   main {
-    max-width: 480px;
-    margin: 0 auto;
-    padding: 1rem 1.25rem 2rem;
+    flex: 1;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 1rem 1.5rem 2rem;
+    overflow-y: auto;
+  }
+  main section {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
   }
   h1 {
     font-size: 1.3rem;
@@ -409,6 +906,8 @@
     margin-left: 0.4rem;
   }
   input[type="text"],
+  input[type="password"],
+  input[type="number"],
   select {
     padding: 0.4rem 0.5rem;
     background: #2c2c2e;
@@ -430,6 +929,59 @@
   }
   .error {
     color: #ff8080;
+  }
+  h3 {
+    margin: 1rem 0 0.4rem;
+    font-size: 0.95rem;
+    color: #c8c8cc;
+  }
+  .scope-row {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    margin-bottom: 0.8rem;
+  }
+  .scope-list {
+    margin-top: 0.9rem;
+  }
+  .scope-list summary {
+    cursor: pointer;
+    color: #9ecbff;
+  }
+  .checks {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.2rem 1rem;
+  }
+  .checks .check {
+    margin-bottom: 0.3rem;
+  }
+  .keyrow button {
+    padding: 0.4rem 0.8rem;
+    background: #2c2c2e;
+    color: inherit;
+    border: 1px solid #48484a;
+    border-radius: 4px;
+    font: inherit;
+    cursor: pointer;
+  }
+  .keyrow button:hover {
+    background: #3a3a3c;
+  }
+  .status-line {
+    margin: 0.5rem 0 1rem;
+    padding: 0.5rem 0.8rem;
+    border-radius: 6px;
+    background: #2c2c2e;
+    color: #d0d0d4;
+  }
+  .status-line.good {
+    background: #14391f;
+    color: #8fe3a8;
+  }
+  .status-line.bad {
+    background: #4a1d12;
+    color: #ffb199;
   }
   .keyrow {
     display: flex;
@@ -454,7 +1006,7 @@
     margin: 0 0 0.4em;
   }
   .reset {
-    margin-top: 1.5rem;
+    margin-top: auto;
     padding: 0.5rem 0.9rem;
     background: #2c2c2e;
     color: inherit;

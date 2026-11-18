@@ -10,6 +10,7 @@
   } from "$lib/settings";
   import type { Settings } from "$lib/settings";
   import { loadFolderFonts } from "$lib/fonts";
+  import { formatClock } from "$lib/clock";
 
   type Run = {
     t: string;
@@ -30,7 +31,11 @@
   // Ctrl+Alt+H hides or shows the top bar. null means "follow the setting".
   let barOverride: boolean | null = null;
   let barShown = true;
-  $: barShown = barOverride ?? s.showBar;
+  $: barShown = barOverride ?? s.barPosition !== "off";
+  // If the bar is switched off in the settings but brought back with the
+  // hotkey, it appears at the top.
+  let barAtBottom = false;
+  $: barAtBottom = s.barPosition === "bottom";
 
   let status = "Waiting for PowerPoint...";
   let slide = 0;
@@ -70,19 +75,54 @@
   let ahead: { slide: number; plain: string; list: Paragraph[] } | null = null;
 
   // Builds (animation clicks) on the current slide. Only in a slideshow.
+  // Video or audio on the slide (the bridge sends times in milliseconds).
+  let video = { present: false, playing: false, position: 0, length: 0, error: "", note: "" };
+
+  // Milliseconds as minutes and seconds, such as 1:25.
+  function mmss(ms: number): string {
+    const total = Math.max(0, Math.round(ms / 1000));
+    const minutes = Math.floor(total / 60);
+    const seconds = total % 60;
+    return minutes + ":" + (seconds < 10 ? "0" : "") + seconds;
+  }
+
   let clicksIndex = 0;
   let clicksCount = 0;
 
   // The PowerPoint link: ok (a deck is open), waiting, or lost (no reply).
-  let connection: "ok" | "waiting" | "lost" = "waiting";
+  // ok: a deck is open. notRunning: PowerPoint is closed (the light blinks).
+  // noDeck: PowerPoint is open but no deck is (the light pulses slowly).
+  // lost: the PowerPoint link has stopped replying.
+  let connection: "ok" | "notRunning" | "noDeck" | "lost" = "notRunning";
+
+  // Whether PowerPoint is the window in focus (so a clicker would reach it).
+  let pptFocused = false;
+  let focusKnown = false; // stays false until the bridge reports focus
+  let focusProcess = "";
+
+  // The computer's time, for the top bar.
+  let now = new Date();
+  let clockText = "";
+  $: clockText = formatClock(now, s.clock24h, s.clockSeconds);
   let lastBridgeMs = Date.now();
+  // Set while this laptop is a display that is not linked to its host.
+  let linkProblem = "";
+  // A line about the two-laptop link, shown in the light's tooltip.
+  let netNote = "";
+  let connectionTitleBase = "";
   let connectionTitle = "";
-  $: connectionTitle =
+  $: connectionTitleBase =
     connection === "ok"
       ? "Connected to PowerPoint"
-      : connection === "waiting"
-        ? "Waiting for PowerPoint or a presentation"
-        : "No reply from the PowerPoint link";
+      : connection === "notRunning"
+        ? "PowerPoint is not running"
+        : connection === "noDeck"
+          ? "PowerPoint is open, but no presentation is"
+          : linkProblem
+            ? "Not linked to the other laptop"
+            : "No reply from the PowerPoint link";
+
+  $: connectionTitle = connectionTitleBase + (netNote ? " \u00b7 " + netNote : "");
 
   const PIXELS_PER_LEVEL = 8;
   const MIN_LEVEL = 1;
@@ -114,12 +154,19 @@
     setPos(pos);
   }
 
+  // Sets a colour variable, or removes it so the normal colour is used.
+  function setOptionalColor(style: CSSStyleDeclaration, name: string, value: string) {
+    if (value) style.setProperty(name, value);
+    else style.removeProperty(name);
+  }
+
   function applySettings(next: Settings) {
     const speedChanged = next.defaultSpeed !== s.defaultSpeed;
     const lookChanged = next.lookAheadMode !== s.lookAheadMode;
     // Changing the top bar setting takes over from the hotkey.
-    if (next.showBar !== s.showBar) barOverride = null;
+    if (next.barPosition !== s.barPosition) barOverride = null;
     s = next;
+    onTop = next.keepOnTop;
     if (speedChanged) {
       level = Math.min(MAX_LEVEL, Math.max(MIN_LEVEL, Math.round(s.defaultSpeed)));
     }
@@ -142,9 +189,38 @@
     root.setProperty("--strip-scale", String(next.stripScale / 100));
     root.setProperty("--strip-scale-inv", String(100 / next.stripScale));
     root.setProperty("--next-opacity", String(next.lookAheadOpacity / 100));
+    root.setProperty("--bar-scale", String(next.barScale / 100));
+    root.setProperty("--slide-info-scale", String(next.slideInfoScale / 100));
+    root.setProperty("--builds-scale", String(next.buildsScale / 100));
+    root.setProperty("--clock-scale", String(next.clockScale / 100));
+    setOptionalColor(root, "--slide-info-color", next.slideInfoColor);
+    setOptionalColor(root, "--builds-color", next.buildsColor);
+    setOptionalColor(root, "--clock-color", next.clockColor);
+    root.setProperty("--video-scale", String(next.videoScale / 100));
+    setOptionalColor(root, "--video-color", next.videoColor);
+    root.setProperty("--fw-scale", String(next.focusWarningScale / 100));
+    root.setProperty("--fw-color", next.focusWarningColor || "#ff4d00");
+    applyStripMargins(next);
+    root.setProperty("--strip-ox", next.stripOffsetX + "px");
 
     if (lookChanged) renderNotes();
     tick().then(layout);
+  }
+
+  // The web strip margins can be large, but the page in the strip always
+  // keeps at least 20px of width, however small the window is.
+  const MIN_STRIP_WIDTH = 20;
+  function applyStripMargins(next: Settings) {
+    const room = Math.max(0, window.innerWidth - MIN_STRIP_WIDTH);
+    const left = Math.min(next.stripMarginLeft, room);
+    const right = Math.min(next.stripMarginRight, room - left);
+    const root = document.documentElement.style;
+    root.setProperty("--strip-ml", left + "px");
+    root.setProperty("--strip-mr", right + "px");
+  }
+
+  function onStripResize() {
+    applyStripMargins(s);
   }
 
   let lastTime = 0;
@@ -184,6 +260,40 @@
   function capitalise(text: string): string {
     return text.charAt(0).toUpperCase() + text.slice(1);
   }
+
+  // What the top bar says about builds and video.
+  let buildsText = "";
+  let buildsVisible = false;
+  $: buildsVisible = s.showBuilds && (clicksCount > 0 || s.buildsDisplay === "always");
+  $: buildsText =
+    s.buildsFormat === "left"
+      ? clicksCount - clicksIndex + " Builds Left"
+      : "Build " + clicksIndex + " of " + clicksCount;
+
+  let videoShown = false;
+  let focusWarningShown = false;
+  let videoVisible = false;
+  let videoLine1 = "";
+  let videoLine2 = "";
+  $: videoVisible = s.videoDisplay !== "off";
+  $: {
+    if (!video.present) {
+      videoLine1 = "Not Playing";
+      videoLine2 = "Remaining 0:00";
+    } else if (video.error) {
+      videoLine1 = "Video time unavailable";
+      videoLine2 = "";
+    } else {
+      const started = video.playing || video.position > 0;
+      videoLine1 = (video.playing ? "Playing " : started ? "Paused " : "Ready ") + mmss(video.position);
+      videoLine2 = "Remaining " + (video.length > 0 ? mmss(video.length - video.position) : "--:--");
+    }
+  }
+  $: videoShown = videoVisible && (video.present || s.videoDisplay === "always");
+
+  // Show the large "not in focus" warning?
+  $: focusWarningShown =
+    s.focusWarning !== "off" && connection === "ok" && focusKnown && !pptFocused;
 
   function openSettings() {
     invoke("open_settings_window");
@@ -298,7 +408,18 @@
     if (data.type === "slide") {
       connection = "ok";
     } else if (data.type === "status") {
-      connection = data.state === "bridge_stopped" ? "lost" : "waiting";
+      if (data.state === "link_connected") {
+        // Linked to the host laptop. Its slide, status and focus follow.
+        linkProblem = "";
+        return;
+      }
+      if (typeof data.state === "string" && data.state.startsWith("link_")) {
+        connection = "lost";
+        linkProblem = data.state;
+      } else if (data.state === "bridge_stopped") connection = "lost";
+      else if (data.state === "no_powerpoint") connection = "notRunning";
+      else connection = "noDeck";
+      if (!String(data.state).startsWith("link_")) linkProblem = "";
     }
 
     // The bridge repeats itself every 2 seconds; ignore exact repeats.
@@ -350,6 +471,19 @@
     } else if (data.type === "clicks") {
       clicksIndex = data.index;
       clicksCount = data.count;
+    } else if (data.type === "video") {
+      video = {
+        present: data.present === true,
+        playing: data.playing === true,
+        position: Number(data.position) || 0,
+        length: Number(data.length) || 0,
+        error: typeof data.error === "string" ? data.error : "",
+        note: typeof data.lengthNote === "string" ? data.lengthNote : "",
+      };
+    } else if (data.type === "focus") {
+      pptFocused = data.powerpoint === true;
+      focusKnown = true;
+      focusProcess = typeof data.process === "string" ? data.process : "";
     } else if (data.type === "status") {
       delete lastByType.slide;
       delete lastByType.clicks;
@@ -358,6 +492,14 @@
         status = "PowerPoint is NOT running";
       } else if (data.state === "bridge_stopped") {
         status = "PowerPoint link stopped. Restarting...";
+      } else if (data.state === "link_setup") {
+        status = "Open Settings > Network and enter the host laptop's address and pairing code";
+      } else if (data.state === "link_connecting") {
+        status = "Connecting to the other laptop...";
+      } else if (data.state === "link_denied") {
+        status = "The other laptop refused the pairing code";
+      } else if (data.state === "link_lost") {
+        status = "Lost the link to the other laptop. Trying again...";
       } else {
         status = "No Open Presentation Found";
       }
@@ -369,6 +511,7 @@
       pending = 0;
       clicksIndex = 0;
       clicksCount = 0;
+      video = { present: false, playing: false, position: 0, length: 0, error: "", note: "" };
       tick().then(() => setPos(0));
     }
   }
@@ -386,6 +529,18 @@
       listen<boolean>("ontop", (event) => {
         onTop = event.payload;
       }),
+      listen<string>("toast", (event) => showToast(event.payload)),
+      listen<string>("net-status", (event) => {
+        try {
+          const info = JSON.parse(event.payload);
+          netNote =
+            info.role === "standalone" || !info.detail
+              ? ""
+              : (info.role === "host" ? "Host: " : "Display: ") + info.detail;
+        } catch {
+          netNote = "";
+        }
+      }),
       listen<string>("presets-active", () => refreshPresetName()),
       listen<unknown>("presets-replaced", () => refreshPresetName()),
       listen<unknown>("presets-changed", () => refreshPresetName()),
@@ -399,11 +554,16 @@
 
     viewport.addEventListener("wheel", onWheel, { passive: true });
     window.addEventListener("resize", onResize);
+    window.addEventListener("resize", onStripResize);
     const resizeObserver = new ResizeObserver(() => layout());
     resizeObserver.observe(viewport);
     frameId = requestAnimationFrame(frame);
 
     // If the PowerPoint link goes quiet for 6 seconds, show it as lost.
+    const clockTimer = setInterval(() => {
+      now = new Date();
+    }, 1000);
+
     const watchdog = setInterval(() => {
       if (Date.now() - lastBridgeMs > 6000) connection = "lost";
     }, 1000);
@@ -414,8 +574,10 @@
       }
       viewport.removeEventListener("wheel", onWheel);
       window.removeEventListener("resize", onResize);
+      window.removeEventListener("resize", onStripResize);
       cancelAnimationFrame(frameId);
       clearInterval(watchdog);
+      clearInterval(clockTimer);
       resizeObserver.disconnect();
     };
   });
@@ -440,7 +602,7 @@
       setPos(0);
     }
     if (command === "bar") {
-      barOverride = !(barOverride ?? s.showBar);
+      barOverride = !(barOverride ?? s.barPosition !== "off");
       // The notes area changes height, so measure it again.
       tick().then(layout);
     }
@@ -452,39 +614,68 @@
   style="transform: scale({s.mirrorX ? -1 : 1}, {s.mirrorY ? -1 : 1})"
 >
   {#if barShown}
-    <div class="bar">
-      <span>
-        {#if s.showConnectionLight}
-          <span
-            class="light"
-            class:ok={connection === "ok"}
-            class:waiting={connection === "waiting"}
-            class:lost={connection === "lost"}
-            title={connectionTitle}
-          ></span>
-        {/if}
-        {#if status}
-          {status}
-        {:else}
-          <span class="keep">Slide {slide} of {total}</span>
-          &middot; <span class="keep">{total - slide} Slides Left</span>
-          &middot; <span class="keep">{capitalise(mode)} Mode</span>
-          {#if s.showBuilds && mode === "show" && clicksCount > 0}
-            &middot; <span class="keep">{clicksCount - clicksIndex} Builds Left</span>
+    <div class="bar" class:bottom-bar={barAtBottom}>
+      <div class="left">
+        <div class="line">
+          <span class="mode-cell keep">
+            {#if s.showConnectionLight}
+              <span class="light-wrap">
+                <span
+                  class="light"
+                  class:ok={connection === "ok"}
+                  class:not-running={connection === "notRunning"}
+                  class:no-deck={connection === "noDeck"}
+                  class:lost={connection === "lost"}
+                ></span>
+                <span class="tip">{connectionTitle}</span>
+              </span>
+            {/if}
+            <span class="info-slide mode-text">{mode ? capitalise(mode) + " Mode" : ""}</span>
+          </span>
+          {#if s.showFocusIndicator}
+            <span
+              class="focus focus-cell keep"
+              class:in-focus={pptFocused}
+              class:unknown={!(connection === "ok" && focusKnown)}
+              title={"Window in focus: " + (focusProcess || "unknown")}
+            >
+              {pptFocused ? "PowerPoint in Focus" : "PowerPoint not in Focus"}
+            </span>
           {/if}
+          <span class="builds-cell info-builds keep" class:unknown={!buildsVisible}>{buildsText}</span>
+        </div>
+        <div class="line clock-line">
+          {#if s.showClock}
+            <span class="info-clock keep">{clockText}</span>
+          {/if}
+        </div>
+      </div>
+
+      <div class="middle">
+        {#if status}
+          <span class="info-slide status-text">{status}</span>
+        {:else}
+          <span class="slide-big info-slide keep">SLIDE {slide} of {total}</span>
         {/if}
-      </span>
-      <span class="right">
-        <span>
-          <span class="keep">{playing ? "Playing" : "Paused"}</span>
-          &middot; <span class="keep">Speed {level}</span>
-          {#if onTop}&middot; <span class="keep">On-Top</span>{/if}
-          &middot; <button class="link keep" on:click={openSettings}>Settings</button>
+      </div>
+
+      <div class="video" class:unknown={!videoShown} title={video.error || video.note}>
+        <span class="line info-video keep">{videoLine1}</span>
+        <span class="line info-video keep">{videoLine2}</span>
+      </div>
+
+      <div class="right">
+        <span class="line keep">
+          <span class="ctl-text">
+            {playing ? "Playing" : "Paused"}
+            &middot; Speed {level}
+            {#if onTop}&middot; On-Top{/if}
+            &middot;
+          </span>
+          <button class="link" on:click={openSettings}>Settings</button>
         </span>
-        {#if s.showPresetName && presetName}
-          <span class="preset-name keep">{presetName}</span>
-        {/if}
-      </span>
+        <span class="line preset-name keep">{s.showPresetName && presetName ? presetName : ""}</span>
+      </div>
     </div>
   {/if}
 
@@ -513,6 +704,11 @@
 
     {#if s.bandEnabled}
       <div class="band"></div>
+    {/if}
+    {#if focusWarningShown}
+      <div class="focus-warning" class:fw-top={s.focusWarning === "top"}>
+        Clicker Disabled - PowerPoint not in Focus
+      </div>
     {/if}
     <div class="notes" bind:this={content}>{@html notesHtml}</div>
     {#if s.dimOutside}
@@ -559,26 +755,160 @@
     order: 0;
     flex: none;
     display: flex;
+    align-items: flex-start;
     justify-content: space-between;
-    gap: 1rem;
-    padding: 0.6rem 1.5rem;
+    gap: 1.2em;
+    box-sizing: border-box;
+    /* Always two lines high, so text appearing or going away never moves
+       the notes. */
+    height: 3.4em;
+    padding: 0.35em 1.5rem;
+    position: relative;
+    container-type: inline-size;
     font-family: Segoe UI;
-    font-size: 0.9rem;
+    font-size: calc(0.9rem * var(--bar-scale, 1));
     opacity: 1;
     color: #999999;
+  }
+  .bar.bottom-bar {
+    order: 5;
+  }
+  .bar .line {
+    display: block;
+    line-height: 1.35;
+    min-height: 1.35em;
+  }
+  .left {
+    flex: none;
+  }
+  .left .line {
+    display: flex;
+    align-items: baseline;
+    gap: 1.2em;
+  }
+  .mode-cell {
+    min-width: 7.5em;
+  }
+  .focus-cell {
+    min-width: 11.5em;
+  }
+  .builds-cell {
+    min-width: 6.5em;
+  }
+  .middle {
+    flex: 1;
+    min-width: 0;
+    text-align: center;
+  }
+  .info-slide.slide-big {
+    font-size: calc(1.9em * var(--slide-info-scale, 1));
+    line-height: 1;
+  }
+  .status-text {
+    line-height: 1.35;
+  }
+  .video {
+    flex: none;
+    min-width: 9em;
+  }
+  .info-video {
+    font-size: calc(1em * var(--video-scale, 1));
+    color: var(--video-color, inherit);
+  }
+  .unknown {
+    visibility: hidden;
   }
   .keep {
     white-space: nowrap;
   }
   .right {
+    flex: none;
     display: flex;
     flex-direction: column;
     align-items: flex-end;
   }
   .preset-name {
-    margin-top: 0.15rem;
-    font-size: 0.9em;
     opacity: 0.85;
+  }
+  .light-wrap {
+    position: relative;
+    display: inline-block;
+  }
+  .light-wrap .tip {
+    display: none;
+    position: absolute;
+    left: 0;
+    top: 1.6em;
+    z-index: 20;
+    padding: 0.3em 0.7em;
+    background: #3a3a3a;
+    color: #ffffff;
+    border-radius: 6px;
+    white-space: nowrap;
+  }
+  .light-wrap:hover .tip {
+    display: block;
+  }
+
+  /* A narrow window drops the small details one step at a time. The slide
+     count stays big in the middle, and Settings stays reachable. The widths
+     are in em, so they follow the top bar size setting. */
+  @container (max-width: 82em) {
+    .focus-cell {
+      display: none;
+    }
+  }
+  @container (max-width: 68em) {
+    .builds-cell,
+    .video {
+      display: none;
+    }
+    .preset-name {
+      visibility: hidden;
+    }
+  }
+  @container (max-width: 50em) {
+    .mode-text,
+    .left .clock-line,
+    .ctl-text {
+      display: none;
+    }
+    .mode-cell {
+      min-width: 0;
+    }
+    .middle {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 0.35em;
+      pointer-events: none;
+    }
+    .left,
+    .right {
+      position: relative;
+      z-index: 2;
+    }
+  }
+
+  .focus-warning {
+    position: absolute;
+    left: 8%;
+    right: 8%;
+    bottom: 0.8rem;
+    z-index: 6;
+    padding: 0.5em 1em;
+    box-sizing: border-box;
+    text-align: center;
+    border-radius: 999px;
+    background: var(--fw-color, #ff4d00);
+    color: #ffffff;
+    font-family: Segoe UI, sans-serif;
+    font-size: calc(2rem * var(--fw-scale, 1));
+    pointer-events: none;
+  }
+  .focus-warning.fw-top {
+    bottom: auto;
+    top: 0.8rem;
   }
   .link {
     background: none;
@@ -625,8 +955,50 @@
     background: #3ddc84;
     box-shadow: 0 0 6px #3ddc84;
   }
-  .light.waiting {
+  .light.not-running {
     background: #f5b942;
+    animation: blink 1s steps(1, end) infinite;
+  }
+  .light.no-deck {
+    background: #f5b942;
+    animation: pulse 2.6s ease-in-out infinite;
+  }
+  @keyframes blink {
+    0%,
+    49% {
+      opacity: 1;
+    }
+    50%,
+    100% {
+      opacity: 0.15;
+    }
+  }
+  @keyframes pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.3;
+    }
+  }
+  .info-slide {
+    font-size: calc(1em * var(--slide-info-scale, 1));
+    color: var(--slide-info-color, inherit);
+  }
+  .info-builds {
+    font-size: calc(1em * var(--builds-scale, 1));
+    color: var(--builds-color, inherit);
+  }
+  .info-clock {
+    font-size: calc(1em * var(--clock-scale, 1));
+    color: var(--clock-color, inherit);
+  }
+  .focus {
+    color: #ff9c6b;
+  }
+  .focus.in-focus {
+    color: #3ddc84;
   }
   .light.lost {
     background: #ff5c5c;
@@ -637,6 +1009,9 @@
     flex: none;
     overflow: hidden;
     position: relative;
+    box-sizing: border-box;
+    padding-left: var(--strip-ml, 0px);
+    padding-right: var(--strip-mr, 0px);
   }
   .strip.bottom {
     order: 4;
@@ -648,8 +1023,12 @@
     pointer-events: none;
     opacity: 0.35;
     overflow: hidden;
+    box-sizing: border-box;
+    padding-left: var(--strip-ml, 0px);
+    padding-right: var(--strip-mr, 0px);
   }
   .iframe-wrapper {
+    margin-left: var(--strip-ox, 0px);
     width: calc(var(--strip-scale-inv, 1) * 100%);
     height: calc(var(--strip-scale-inv, 1) * 100%);
     transform: scale(var(--strip-scale, 1));

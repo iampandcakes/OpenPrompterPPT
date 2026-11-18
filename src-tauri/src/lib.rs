@@ -2,6 +2,8 @@
 // Rust warns about. This switches that warning off.
 #![allow(non_snake_case)]
 
+mod network;
+
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -11,7 +13,7 @@ use std::time::{Duration, Instant};
 use rosc::{OscMessage, OscPacket, OscType};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{
-    Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
+    GlobalShortcutExt, Shortcut, ShortcutState,
 };
 use tauri_plugin_shell::{
     process::{CommandChild, CommandEvent},
@@ -34,9 +36,27 @@ fn greet(name: &str) -> String {
 // they change.
 // ---------------------------------------------------------------------
 
-fn settings_path(app: &AppHandle) -> Option<PathBuf> {
+// The folder for settings and presets. Normally one per user. To run a
+// second copy of the app on the same computer for testing, start it with the
+// environment variable OPPPT_PROFILE set to a name (for example "display").
+// That copy then keeps its own settings and presets.
+fn config_folder(app: &AppHandle) -> Option<PathBuf> {
     let folder = app.path().app_config_dir().ok()?;
-    Some(folder.join("settings.json"))
+    let profile: String = std::env::var("OPPPT_PROFILE")
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(40)
+        .collect();
+    if profile.is_empty() {
+        Some(folder)
+    } else {
+        Some(folder.join("profiles").join(profile))
+    }
+}
+
+fn settings_path(app: &AppHandle) -> Option<PathBuf> {
+    Some(config_folder(app)?.join("settings.json"))
 }
 
 // Locks a mutex, carrying on even if another thread panicked while holding it.
@@ -86,14 +106,14 @@ fn save_settings(app: AppHandle, settings: serde_json::Value) -> Result<(), Stri
     let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
     std::fs::write(&path, text).map_err(|e| e.to_string())?;
     let _ = app.emit("settings-changed", settings);
-    // The clicker button settings may have changed.
-    sync_hotkeys(&app);
+    // Some settings change how the window or the hotkeys behave.
+    apply_settings_effects(&app);
     Ok(())
 }
 
 // Settings window size, and the gap left between it and the teleprompter.
 // The extra 16 allows for the window's frame.
-const SETTINGS_WIDTH: f64 = 540.0;
+const SETTINGS_WIDTH: f64 = 780.0;
 const SETTINGS_HEIGHT: f64 = 780.0;
 const SETTINGS_FRAME: f64 = 16.0;
 const WINDOW_GAP: f64 = 16.0;
@@ -167,9 +187,14 @@ fn open_settings(app: &AppHandle) {
             None => builder.inner_size(SETTINGS_WIDTH, SETTINGS_HEIGHT),
         };
 
-        let result = builder.build();
-        if let Err(e) = result {
-            eprintln!("settings: could not open the window: {e}");
+        match builder.build() {
+            Ok(window) => {
+                // Give the settings window the app's icon.
+                if let Some(icon) = app.default_window_icon() {
+                    let _ = window.set_icon(icon.clone());
+                }
+            }
+            Err(e) => eprintln!("settings: could not open the window: {e}"),
         }
     });
 }
@@ -217,7 +242,7 @@ fn font_dirs(app: &AppHandle) -> Vec<PathBuf> {
             folders.push(beside_exe.join("fonts"));
         }
     }
-    if let Ok(config) = app.path().app_config_dir() {
+    if let Some(config) = config_folder(app) {
         folders.push(config.join("fonts"));
     }
     folders
@@ -298,12 +323,76 @@ fn read_font(app: AppHandle, path: String) -> Result<tauri::ipc::Response, Strin
 // its position in the list.
 // ---------------------------------------------------------------------
 
-// Settings that belong to the settings window rather than to the look of
-// the teleprompter, so loading a preset leaves them alone.
-const PRESET_SKIP_KEYS: [&str; 2] = ["settingsOnTop", "mirrorSettingsWindow"];
+// The settings that every preset leaves alone (they are the same in every
+// preset), unless the settings file has its own list. This matches
+// DEFAULTS.globalKeys in src/lib/settings.ts.
+const DEFAULT_GLOBAL_KEYS: [&str; 6] = [
+    "mirrorX",
+    "mirrorY",
+    "keepOnTop",
+    "showPresetName",
+    "settingsOnTop",
+    "mirrorSettingsWindow",
+];
+
+// Settings that belong to this laptop, not to a preset: what job it does in
+// a two-laptop setup, and how to reach the other laptop. Presets never
+// change these.
+const MACHINE_KEYS: [&str; 8] = [
+    "role",
+    "networkPort",
+    "hostAddress",
+    "pairingCode",
+    "deviceName",
+    "keybinds",
+    "hotkeysEnabled",
+    "oscPort",
+];
+
+// The settings a preset must not change: the ones in the settings file's
+// "globalKeys" list, or the default list if there is none yet. A preset
+// never changes that list itself.
+fn preset_skip_keys(settings: &serde_json::Value) -> Vec<String> {
+    let mut keys: Vec<String> = match settings.get("globalKeys").and_then(|v| v.as_array()) {
+        Some(list) => list
+            .iter()
+            .filter_map(|v| v.as_str())
+            .map(|s| s.to_string())
+            .collect(),
+        None => DEFAULT_GLOBAL_KEYS.iter().map(|s| s.to_string()).collect(),
+    };
+    keys.push("globalKeys".to_string());
+    for key in MACHINE_KEYS {
+        keys.push(key.to_string());
+    }
+    keys
+}
+
+// The current settings with a preset's settings put in place of them,
+// except for the settings that every preset leaves alone.
+fn merge_preset_settings(
+    current: &serde_json::Value,
+    preset_settings: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Value {
+    let skip = preset_skip_keys(current);
+    let mut merged = if current.is_object() {
+        current.clone()
+    } else {
+        serde_json::json!({})
+    };
+    if let Some(target) = merged.as_object_mut() {
+        for (key, value) in preset_settings {
+            if skip.iter().any(|s| s == key) {
+                continue;
+            }
+            target.insert(key.clone(), value.clone());
+        }
+    }
+    merged
+}
 
 fn presets_path(app: &AppHandle) -> Option<PathBuf> {
-    let folder = app.path().app_config_dir().ok()?;
+    let folder = config_folder(app)?;
     Some(folder.join("presets.json"))
 }
 
@@ -340,21 +429,11 @@ fn ensure_presets_file(app: &AppHandle) {
 
 // Puts a preset's settings in place of the current ones.
 fn apply_preset(app: &AppHandle, preset: &serde_json::Value) {
-    let mut settings = read_settings(app);
-    if !settings.is_object() {
-        settings = serde_json::json!({});
-    }
-    if let (Some(target), Some(source)) = (
-        settings.as_object_mut(),
-        preset.get("settings").and_then(|v| v.as_object()),
-    ) {
-        for (key, value) in source {
-            if PRESET_SKIP_KEYS.contains(&key.as_str()) {
-                continue;
-            }
-            target.insert(key.clone(), value.clone());
-        }
-    }
+    let current = read_settings(app);
+    let settings = match preset.get("settings").and_then(|v| v.as_object()) {
+        Some(source) => merge_preset_settings(&current, source),
+        None => current,
+    };
     if let Some(path) = settings_path(app) {
         let _ = write_json_file(&path, &settings);
     }
@@ -383,8 +462,8 @@ fn apply_preset(app: &AppHandle, preset: &serde_json::Value) {
         let _ = app.emit("presets-active", id.to_string());
     }
 
-    // A preset can change the clicker button settings.
-    sync_hotkeys(app);
+    // A preset can change how the window or the hotkeys behave.
+    apply_settings_effects(app);
 }
 
 // Finds the first preset (and its position, counting from 0) that passes a test.
@@ -468,6 +547,138 @@ fn load_preset(app: AppHandle, id: String) {
 // the preset list, so they are registered again whenever those change.
 // ---------------------------------------------------------------------
 
+// BEGIN KEYBIND HELPERS
+// Every keyboard shortcut that can be changed in the settings:
+// (action, standard key, name shown in the settings).
+// The action is a command that send_control understands.
+const KEYBINDS: [(&str, &str, &str); 14] = [
+    ("toggle", "Ctrl+Alt+Space", "Play or pause scrolling"),
+    ("faster", "Ctrl+Alt+Equal", "Faster"),
+    ("slower", "Ctrl+Alt+Minus", "Slower"),
+    ("up", "Ctrl+Alt+ArrowUp", "Nudge the text up (hold to repeat)"),
+    ("down", "Ctrl+Alt+ArrowDown", "Nudge the text down (hold to repeat)"),
+    ("top", "Ctrl+Alt+Home", "Back to the top of the notes"),
+    ("slide:previous", "Ctrl+Alt+ArrowLeft", "Previous slide"),
+    ("slide:next", "Ctrl+Alt+ArrowRight", "Next slide"),
+    ("text:bigger", "Ctrl+Alt+BracketRight", "Bigger text"),
+    ("text:smaller", "Ctrl+Alt+BracketLeft", "Smaller text"),
+    ("ontop", "Ctrl+Alt+T", "Keep on top on or off"),
+    ("settings", "Ctrl+Alt+S", "Open or close the settings"),
+    ("bar", "Ctrl+Alt+H", "Show or hide the top bar"),
+    ("fullscreen", "Ctrl+Alt+F", "Full screen on or off"),
+];
+
+// The key for every action: the one saved in the settings, or the standard
+// one. An empty text means "no key".
+fn keybind_choices(settings: &serde_json::Value) -> Vec<(&'static str, String)> {
+    let saved = settings.get("keybinds").and_then(|v| v.as_object());
+    // Older settings had one switch for the two slide keys.
+    let slide_keys_off = settings.get("slideHotkeys").and_then(|v| v.as_bool()) == Some(false);
+
+    KEYBINDS
+        .iter()
+        .map(|(id, standard, _name)| {
+            let chosen = saved.and_then(|map| map.get(*id)).and_then(|v| v.as_str());
+            let key = match chosen {
+                Some(text) => text.trim().to_string(),
+                None if slide_keys_off && id.starts_with("slide:") => String::new(),
+                None => standard.to_string(),
+            };
+            (*id, key)
+        })
+        .collect()
+}
+
+// The key chosen for one action ("" if it has none).
+fn keybind_accelerator(settings: &serde_json::Value, id: &str) -> String {
+    keybind_choices(settings)
+        .into_iter()
+        .find(|(action, _)| *action == id)
+        .map(|(_, key)| key)
+        .unwrap_or_default()
+}
+
+fn keybind_name(action: &str) -> String {
+    if action == "clicker" {
+        return "Clicker button".to_string();
+    }
+    if action.starts_with("preset:") {
+        return "A preset's hotkey".to_string();
+    }
+    let id = action.strip_prefix("command:").unwrap_or(action);
+    KEYBINDS
+        .iter()
+        .find(|(known, _, _)| *known == id)
+        .map(|(_, _, name)| name.to_string())
+        .unwrap_or_else(|| id.to_string())
+}
+
+// The Windows key codes behind a shortcut such as "Ctrl+Alt+ArrowUp", used
+// to see whether it is still held down. None if a part is not recognised.
+fn virtual_keys_for(accelerator: &str) -> Option<Vec<i32>> {
+    let mut codes: Vec<i32> = Vec::new();
+    let parts: Vec<&str> = accelerator.split('+').map(|p| p.trim()).collect();
+    if parts.is_empty() || parts.iter().any(|p| p.is_empty()) {
+        return None;
+    }
+    for part in &parts {
+        let lower = part.to_ascii_lowercase();
+        let code = match lower.as_str() {
+            "ctrl" | "control" => 0x11,
+            "alt" | "option" => 0x12,
+            "shift" => 0x10,
+            "super" | "win" | "meta" | "cmd" | "command" => 0x5B,
+            "arrowup" | "up" => 0x26,
+            "arrowdown" | "down" => 0x28,
+            "arrowleft" | "left" => 0x25,
+            "arrowright" | "right" => 0x27,
+            "space" => 0x20,
+            "home" => 0x24,
+            "end" => 0x23,
+            "pageup" => 0x21,
+            "pagedown" => 0x22,
+            "insert" => 0x2D,
+            "delete" => 0x2E,
+            "enter" | "return" => 0x0D,
+            "tab" => 0x09,
+            "minus" => 0xBD,
+            "equal" => 0xBB,
+            "comma" => 0xBC,
+            "period" => 0xBE,
+            "slash" => 0xBF,
+            "backslash" => 0xDC,
+            "semicolon" => 0xBA,
+            "quote" => 0xDE,
+            "bracketleft" => 0xDB,
+            "bracketright" => 0xDD,
+            "backquote" => 0xC0,
+            other => {
+                let bytes = other.as_bytes();
+                if bytes.len() == 1 && bytes[0].is_ascii_lowercase() {
+                    bytes[0].to_ascii_uppercase() as i32
+                } else if bytes.len() == 1 && bytes[0].is_ascii_digit() {
+                    bytes[0] as i32
+                } else if let Some(n) = other.strip_prefix("numpad").and_then(|n| n.parse::<i32>().ok()) {
+                    if !(0..=9).contains(&n) {
+                        return None;
+                    }
+                    0x60 + n
+                } else if let Some(n) = other.strip_prefix('f').and_then(|n| n.parse::<i32>().ok()) {
+                    if !(1..=24).contains(&n) {
+                        return None;
+                    }
+                    0x6F + n
+                } else {
+                    return None;
+                }
+            }
+        };
+        codes.push(code);
+    }
+    Some(codes)
+}
+// END KEYBIND HELPERS
+
 // The hotkeys currently registered, and what each one does.
 // An action is "clicker", "preset:<id>" or "command:<name>".
 static DYNAMIC_KEYS: Mutex<Vec<(Shortcut, String)>> = Mutex::new(Vec::new());
@@ -490,6 +701,20 @@ fn desired_dynamic_hotkeys(app: &AppHandle) -> Vec<(String, String)> {
     let mut wanted: Vec<(String, String)> = Vec::new();
 
     let settings = read_settings(app);
+
+    if let Some(ms) = settings.get("nudgeRepeatMs").and_then(|v| v.as_f64()) {
+        NUDGE_REPEAT_MS.store(ms.max(0.0) as u64, Ordering::SeqCst);
+    }
+    if let Some(ms) = settings.get("clickerDoubleMs").and_then(|v| v.as_f64()) {
+        CLICKER_WINDOW_MS.store(ms.max(0.0) as u64, Ordering::SeqCst);
+    }
+
+    // A master switch: with it off, this laptop registers no keyboard
+    // shortcuts at all (handy when two copies of the app run on one computer).
+    if settings.get("hotkeysEnabled").and_then(|v| v.as_bool()) == Some(false) {
+        return wanted;
+    }
+
     let clicker_on = settings
         .get("clickerEnabled")
         .and_then(|v| v.as_bool())
@@ -505,24 +730,11 @@ fn desired_dynamic_hotkeys(app: &AppHandle) -> Vec<(String, String)> {
             wanted.push((key, "clicker".to_string()));
         }
     }
-    // The slide hotkeys are on unless the setting says otherwise.
-    let slide_keys_on = settings
-        .get("slideHotkeys")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    if slide_keys_on {
-        wanted.push((
-            "Ctrl+Alt+Left".to_string(),
-            "command:slide:previous".to_string(),
-        ));
-        wanted.push((
-            "Ctrl+Alt+Right".to_string(),
-            "command:slide:next".to_string(),
-        ));
-    }
 
-    if let Some(ms) = settings.get("clickerDoubleMs").and_then(|v| v.as_f64()) {
-        CLICKER_WINDOW_MS.store(ms.max(0.0) as u64, Ordering::SeqCst);
+    for (id, key) in keybind_choices(&settings) {
+        if !key.is_empty() {
+            wanted.push((key, format!("command:{id}")));
+        }
     }
 
     let presets = read_presets(app);
@@ -560,12 +772,25 @@ fn sync_hotkeys(app: &AppHandle) {
 
     let mut warnings: Vec<String> = Vec::new();
     for (text, action) in &wanted {
+        let name = keybind_name(action);
         match text.parse::<Shortcut>() {
-            Ok(shortcut) => match shortcuts.register(shortcut.clone()) {
-                Ok(()) => registered.push((shortcut, action.clone())),
-                Err(e) => warnings.push(format!("{text}: could not be used ({e})")),
-            },
-            Err(e) => warnings.push(format!("{text}: not a valid key combination ({e})")),
+            Ok(shortcut) => {
+                // Two actions on one key: the first one keeps it.
+                if let Some((_, first)) = registered.iter().find(|(s, _)| *s == shortcut) {
+                    warnings.push(format!(
+                        "{text} is used for both \"{}\" and \"{name}\". Only the first works.",
+                        keybind_name(first)
+                    ));
+                    continue;
+                }
+                match shortcuts.register(shortcut.clone()) {
+                    Ok(()) => registered.push((shortcut, action.clone())),
+                    Err(e) => warnings.push(format!(
+                        "{text} (\"{name}\"): another program is probably using it ({e})"
+                    )),
+                }
+            }
+            Err(e) => warnings.push(format!("{text} (\"{name}\"): not a valid key combination ({e})")),
         }
     }
     drop(registered);
@@ -585,7 +810,6 @@ fn resume_hotkeys(app: &AppHandle) {
     if !HOTKEYS_PAUSED.swap(false, Ordering::SeqCst) {
         return;
     }
-    register_static_hotkeys(app);
     sync_hotkeys(app);
 }
 
@@ -609,7 +833,11 @@ fn run_dynamic_action(app: &AppHandle, action: &str) {
     } else if let Some(id) = action.strip_prefix("preset:") {
         apply_preset_by_id(app, id);
     } else if let Some(command) = action.strip_prefix("command:") {
-        send_control(app, command);
+        if command == "up" || command == "down" {
+            nudge_pressed(app, command);
+        } else {
+            send_control(app, command);
+        }
     }
 }
 
@@ -683,6 +911,17 @@ async fn export_json(app: AppHandle, kind: String) -> Result<String, String> {
     let (value, file_name) = match kind.as_str() {
         "settings" => (read_settings(&app), "teleprompter-settings.json"),
         "presets" => (read_presets(&app), "teleprompter-presets.json"),
+        "keybinds" => {
+            let settings = read_settings(&app);
+            let mut map = serde_json::Map::new();
+            for (id, key) in keybind_choices(&settings) {
+                map.insert(id.to_string(), serde_json::Value::String(key));
+            }
+            (
+                serde_json::json!({ "type": "openprompterppt-keybinds", "keybinds": map }),
+                "teleprompter-keys.json",
+            )
+        }
         _ => return Err("unknown kind of file".to_string()),
     };
     let picked = app
@@ -725,7 +964,7 @@ async fn import_json(app: AppHandle, kind: String) -> Result<String, String> {
             write_json_file(&target, &value)?;
             let _ = app.emit("settings-changed", value.clone());
             let _ = app.emit("settings-replaced", value);
-            sync_hotkeys(&app);
+            apply_settings_effects(&app);
             Ok("Settings imported".to_string())
         }
         "presets" => {
@@ -743,6 +982,32 @@ async fn import_json(app: AppHandle, kind: String) -> Result<String, String> {
             let _ = app.emit("presets-replaced", value);
             sync_hotkeys(&app);
             Ok("Presets imported".to_string())
+        }
+        "keybinds" => {
+            let incoming = value
+                .get("keybinds")
+                .and_then(|v| v.as_object())
+                .ok_or("That does not look like a shortcuts file")?;
+            let mut accepted = serde_json::Map::new();
+            let mut skipped = 0;
+            for (id, _, _) in KEYBINDS.iter() {
+                if let Some(text) = incoming.get(*id).and_then(|v| v.as_str()) {
+                    let text = text.trim();
+                    if text.is_empty() || text.parse::<Shortcut>().is_ok() {
+                        accepted.insert(id.to_string(), serde_json::Value::String(text.to_string()));
+                    } else {
+                        skipped += 1;
+                    }
+                }
+            }
+            let count = accepted.len();
+            update_setting(&app, "keybinds", serde_json::Value::Object(accepted));
+            apply_settings_effects(&app);
+            if skipped > 0 {
+                Ok(format!("Imported {count} shortcuts ({skipped} were not valid and were left out)"))
+            } else {
+                Ok(format!("Imported {count} shortcuts"))
+            }
         }
         _ => Err("unknown kind of file".to_string()),
     }
@@ -768,7 +1033,12 @@ fn send_control(app: &AppHandle, command: &str) {
     // Slide commands go to PowerPoint, through the bridge.
     // "slide:goto:5" becomes the bridge command "goto 5".
     if let Some(rest) = command.strip_prefix("slide:") {
-        send_to_bridge(&rest.replace(':', " "));
+        if network::is_display() {
+            // This laptop has no PowerPoint. The host laptop does the work.
+            network::send_command(command);
+        } else {
+            send_to_bridge(&rest.replace(':', " "));
+        }
         return;
     }
     if command == "settings" {
@@ -786,63 +1056,195 @@ fn send_control(app: &AppHandle, command: &str) {
             "ontop:off" => false,
             _ => !ON_TOP.load(Ordering::SeqCst),
         };
-        ON_TOP.store(new_value, Ordering::SeqCst);
+        // Keep on top is a saved setting, so it is remembered, and presets
+        // can either share it or keep their own.
+        update_setting(app, "keepOnTop", serde_json::json!(new_value));
+        apply_window_settings(app);
+        return;
+    }
+    if command == "fullscreen" || command == "fullscreen:on" || command == "fullscreen:off" {
         if let Some(window) = app.get_webview_window("main") {
-            let _ = window.set_always_on_top(new_value);
+            let on = match command {
+                "fullscreen:on" => true,
+                "fullscreen:off" => false,
+                _ => !window.is_fullscreen().unwrap_or(false),
+            };
+            let _ = window.set_fullscreen(on);
         }
-        let _ = app.emit("ontop", new_value);
+        return;
+    }
+    if let Some(change) = command.strip_prefix("text:") {
+        change_text_size(app, change);
         return;
     }
     let _ = app.emit("control", command.to_string());
 }
 
-// ---------------------------------------------------------------------
-// Hotkeys
-//
-// These work even when PowerPoint has the keyboard focus. They all use
-// Ctrl+Alt so they never clash with a clicker's arrow or page keys.
-// To change a hotkey, edit its line below.
-// ---------------------------------------------------------------------
-
-fn hotkey_list() -> Vec<(Shortcut, &'static str)> {
-    let mods = Modifiers::CONTROL | Modifiers::ALT;
-    vec![
-        (Shortcut::new(Some(mods), Code::Space), "toggle"),
-        (Shortcut::new(Some(mods), Code::Equal), "faster"),
-        (Shortcut::new(Some(mods), Code::Minus), "slower"),
-        (Shortcut::new(Some(mods), Code::ArrowUp), "up"),
-        (Shortcut::new(Some(mods), Code::ArrowDown), "down"),
-        (Shortcut::new(Some(mods), Code::Home), "top"),
-        (Shortcut::new(Some(mods), Code::KeyT), "ontop"),
-        (Shortcut::new(Some(mods), Code::KeyS), "settings"),
-        (Shortcut::new(Some(mods), Code::KeyH), "bar"),
-    ]
+// Changes one setting in the settings file and tells the windows about it.
+fn update_setting(app: &AppHandle, key: &str, value: serde_json::Value) {
+    let mut settings = read_settings(app);
+    if !settings.is_object() {
+        settings = serde_json::json!({});
+    }
+    if let Some(object) = settings.as_object_mut() {
+        object.insert(key.to_string(), value);
+    }
+    if let Some(path) = settings_path(app) {
+        let _ = write_json_file(&path, &settings);
+    }
+    let _ = app.emit("settings-changed", settings.clone());
+    let _ = app.emit("settings-replaced", settings);
 }
 
-fn register_static_hotkeys(app: &AppHandle) {
-    for (key, command) in hotkey_list() {
-        if let Err(e) = app.global_shortcut().register(key) {
-            // Usually means another program already uses that key combination.
-            eprintln!("hotkeys: could not register '{command}': {e}");
+// Makes the teleprompter window match the settings (for now, keep on top).
+fn apply_window_settings(app: &AppHandle) {
+    let settings = read_settings(app);
+    let want = settings
+        .get("keepOnTop")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    if ON_TOP.swap(want, Ordering::SeqCst) != want {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.set_always_on_top(want);
         }
+        let _ = app.emit("ontop", want);
     }
 }
 
-fn start_hotkeys(app: &AppHandle) {
-    let for_handler = hotkey_list();
+// Run whenever the settings change.
+fn apply_settings_effects(app: &AppHandle) {
+    apply_window_settings(app);
+    sync_hotkeys(app);
+}
 
+// ---------------------------------------------------------------------
+// Text size (Ctrl+Alt+] and Ctrl+Alt+[, and /prompter/text/...)
+// ---------------------------------------------------------------------
+
+const TEXT_SIZE_STEP: f64 = 2.0;
+const MIN_TEXT_SIZE: f64 = 16.0;
+const MAX_TEXT_SIZE: f64 = 120.0;
+
+// The text size after a change: "bigger", "smaller" or "size:40".
+fn text_size_after(current: f64, change: &str) -> f64 {
+    let wanted = match change {
+        "bigger" => current + TEXT_SIZE_STEP,
+        "smaller" => current - TEXT_SIZE_STEP,
+        other => match other.strip_prefix("size:").and_then(|n| n.parse::<f64>().ok()) {
+            Some(size) => size,
+            None => current,
+        },
+    };
+    wanted.round().clamp(MIN_TEXT_SIZE, MAX_TEXT_SIZE)
+}
+
+fn change_text_size(app: &AppHandle, change: &str) {
+    let settings = read_settings(app);
+    let current = settings
+        .get("fontSize")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(32.0);
+    let new_size = text_size_after(current, change);
+    if (new_size - current).abs() > f64::EPSILON {
+        update_setting(app, "fontSize", serde_json::json!(new_size));
+    }
+    let _ = app.emit("toast", format!("Text size {}", new_size as i64));
+}
+
+// ---------------------------------------------------------------------
+// Holding a nudge key
+//
+// Hold Ctrl+Alt+Up or Ctrl+Alt+Down and the nudge repeats until you let
+// go, so there is no need to tap the key again and again. Whether the
+// keys are still held is asked of Windows directly.
+// ---------------------------------------------------------------------
+
+static NUDGE_UP_ACTIVE: AtomicBool = AtomicBool::new(false);
+static NUDGE_DOWN_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+// How often a held nudge repeats, in milliseconds.
+static NUDGE_REPEAT_MS: AtomicU64 = AtomicU64::new(140);
+
+// How long to hold the key before it starts repeating, in milliseconds.
+const NUDGE_REPEAT_DELAY_MS: u64 = 350;
+
+#[cfg(windows)]
+fn key_is_down(virtual_key: i32) -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetAsyncKeyState(v_key: i32) -> i16;
+    }
+    // The top bit says the key is down right now.
+    unsafe { (GetAsyncKeyState(virtual_key) as u16 & 0x8000) != 0 }
+}
+
+// On other systems there is no repeat, only the single nudge.
+#[cfg(not(windows))]
+fn key_is_down(_virtual_key: i32) -> bool {
+    false
+}
+
+// Called when the nudge-up or nudge-down key is pressed. "command" is "up"
+// or "down". Holding the key repeats the nudge.
+fn nudge_pressed(app: &AppHandle, command: &str) {
+    let active = if command == "up" {
+        &NUDGE_UP_ACTIVE
+    } else {
+        &NUDGE_DOWN_ACTIVE
+    };
+    // The keys that make up the shortcut, to see whether they are still held.
+    // If they can't be worked out, the nudge happens once and does not repeat.
+    let held_keys = virtual_keys_for(&keybind_accelerator(&read_settings(app), command));
+
+    // While a repeat is running, ignore the extra presses that Windows
+    // itself makes when a key is held.
+    if active.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    send_control(app, command);
+
+    let app = app.clone();
+    let command = command.to_string();
+    std::thread::spawn(move || {
+        let held = || match &held_keys {
+            Some(keys) => keys.iter().all(|key| key_is_down(*key)),
+            None => false,
+        };
+
+        // Wait before repeating, giving up at once if the key is let go.
+        let mut waited = 0;
+        while waited < NUDGE_REPEAT_DELAY_MS {
+            if !held() {
+                active.store(false, Ordering::SeqCst);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            waited += 20;
+        }
+
+        while held() {
+            send_control(&app, &command);
+            let wait = NUDGE_REPEAT_MS.load(Ordering::SeqCst).clamp(40, 1000);
+            std::thread::sleep(Duration::from_millis(wait));
+        }
+        active.store(false, Ordering::SeqCst);
+    });
+}
+
+// ---------------------------------------------------------------------
+// Hotkeys
+//
+// These work even when PowerPoint has the keyboard focus. Which key does
+// what is chosen in the settings (see KEYBINDS above); the standard keys all
+// use Ctrl+Alt so they never clash with a clicker's arrow or page keys.
+// ---------------------------------------------------------------------
+
+fn start_hotkeys(app: &AppHandle) {
     let plugin = tauri_plugin_global_shortcut::Builder::new()
         .with_handler(move |handle, shortcut, event| {
             if !matches!(event.state(), ShortcutState::Pressed) {
                 return;
             }
-            for (key, command) in for_handler.iter() {
-                if shortcut == key {
-                    send_control(handle, command);
-                    return;
-                }
-            }
-            // Then the hotkeys that can change: presets and the clicker button.
             let action = lock(&DYNAMIC_KEYS)
                 .iter()
                 .find(|entry| entry.0 == *shortcut)
@@ -858,9 +1260,8 @@ fn start_hotkeys(app: &AppHandle) {
         return;
     }
 
-    register_static_hotkeys(app);
     ensure_presets_file(app);
-    sync_hotkeys(app);
+    apply_settings_effects(app);
 }
 
 // ---------------------------------------------------------------------
@@ -885,6 +1286,10 @@ fn start_hotkeys(app: &AppHandle) {
 //   /prompter/goto 5        jump to slide 5
 //   /prompter/ontop         toggle keep-on-top
 //   /prompter/ontop 1       keep-on-top on (0 = off)
+//   /prompter/text/bigger   make the text bigger
+//   /prompter/text/smaller  make the text smaller
+//   /prompter/text/size 40  set the text size
+//   /prompter/fullscreen    toggle full screen (1 = on, 0 = off)
 //   /prompter/preset/3      load preset number 3 (best for Companion: just
 //                           the path, no argument needed)
 //   /prompter/preset 3      the same, with the 3 sent as an argument
@@ -896,7 +1301,7 @@ fn start_hotkeys(app: &AppHandle) {
 // button goes down and 0 when it comes back up.
 // ---------------------------------------------------------------------
 
-const OSC_PORT: u16 = 9000;
+const DEFAULT_OSC_PORT: u16 = 9000;
 
 // The first argument of an OSC message as a number, if it has one.
 fn first_number(args: &[OscType]) -> Option<f64> {
@@ -956,7 +1361,7 @@ fn handle_osc_message(app: &AppHandle, message: &OscMessage) {
 
     match name {
         "toggle" | "play" | "pause" | "faster" | "slower" | "up" | "down" | "top"
-        | "bar" | "settings" | "next" | "previous" => {
+        | "bar" | "settings" | "next" | "previous" | "text/bigger" | "text/smaller" => {
             // A 0 means the button was released, so do nothing.
             if value == Some(0.0) {
                 return;
@@ -964,6 +1369,8 @@ fn handle_osc_message(app: &AppHandle, message: &OscMessage) {
             match name {
                 "next" => send_control(app, "slide:next"),
                 "previous" => send_control(app, "slide:previous"),
+                "text/bigger" => send_control(app, "text:bigger"),
+                "text/smaller" => send_control(app, "text:smaller"),
                 _ => send_control(app, name),
             }
         }
@@ -976,6 +1383,16 @@ fn handle_osc_message(app: &AppHandle, message: &OscMessage) {
             Some(v) if v >= 0.5 => send_control(app, "ontop:on"),
             Some(_) => send_control(app, "ontop:off"),
             None => send_control(app, "ontop"),
+        },
+        "text/size" => {
+            if let Some(v) = value {
+                send_control(app, &format!("text:size:{}", v.round() as i64));
+            }
+        }
+        "fullscreen" => match value {
+            Some(v) if v >= 0.5 => send_control(app, "fullscreen:on"),
+            Some(_) => send_control(app, "fullscreen:off"),
+            None => send_control(app, "fullscreen"),
         },
         "speed" => {
             if let Some(v) = value {
@@ -999,15 +1416,22 @@ fn handle_osc_packet(app: &AppHandle, packet: &OscPacket) {
 }
 
 fn start_osc(app: AppHandle) {
+    // The port can be changed in the settings (it takes effect after a restart).
+    let osc_port = read_settings(&app)
+        .get("oscPort")
+        .and_then(|v| v.as_f64())
+        .filter(|p| *p >= 1024.0 && *p <= 65535.0)
+        .map(|p| p as u16)
+        .unwrap_or(DEFAULT_OSC_PORT);
     std::thread::spawn(move || {
-        let socket = match UdpSocket::bind(("0.0.0.0", OSC_PORT)) {
+        let socket = match UdpSocket::bind(("0.0.0.0", osc_port)) {
             Ok(socket) => socket,
             Err(e) => {
-                eprintln!("osc: could not listen on port {OSC_PORT}: {e}");
+                eprintln!("osc: could not listen on port {osc_port}: {e}");
                 return;
             }
         };
-        eprintln!("osc: listening on port {OSC_PORT}");
+        eprintln!("osc: listening on port {osc_port}");
 
         let mut buffer = [0u8; 2048];
         loop {
@@ -1073,6 +1497,8 @@ fn run_bridge_once(app: &AppHandle) {
                 CommandEvent::Stdout(line) => {
                     let text = String::from_utf8_lossy(&line).trim().to_string();
                     if !text.is_empty() {
+                        // A host laptop also passes this on to its displays.
+                        network::broadcast(&text);
                         let _ = app.emit("bridge-event", text);
                     }
                 }
@@ -1087,9 +1513,26 @@ fn run_bridge_once(app: &AppHandle) {
     }
 }
 
+// Stops the bridge (a display laptop does not run one).
+fn stop_bridge() {
+    if let Ok(mut bridge) = BRIDGE.lock() {
+        if let Some(child) = bridge.take() {
+            let _ = child.kill();
+        }
+    }
+}
+
 fn start_bridge(app: AppHandle) {
     std::thread::spawn(move || loop {
+        // A display laptop gets its notes from the host, so no bridge here.
+        if network::is_display() {
+            std::thread::sleep(Duration::from_secs(1));
+            continue;
+        }
         run_bridge_once(&app);
+        if network::is_display() {
+            continue;
+        }
         // The bridge stopped. Tell the page, wait a moment, then start it again.
         let _ = app.emit(
             "bridge-event",
@@ -1097,6 +1540,84 @@ fn start_bridge(app: AppHandle) {
         );
         std::thread::sleep(Duration::from_secs(2));
     });
+}
+
+// ---------------------------------------------------------------------
+// Two laptops (see network.rs)
+// ---------------------------------------------------------------------
+
+fn network_config(app: &AppHandle) -> network::Config {
+    let settings = read_settings(app);
+    let text = |key: &str| {
+        settings
+            .get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let port = settings
+        .get("networkPort")
+        .and_then(|v| v.as_f64())
+        .filter(|p| *p >= 1024.0 && *p <= 65535.0)
+        .map(|p| p as u16)
+        .unwrap_or(network::DEFAULT_PORT);
+    let name = match text("deviceName") {
+        n if !n.is_empty() => n,
+        _ => std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Display".to_string()),
+    };
+    network::Config {
+        role: text("role"),
+        port,
+        code: text("pairingCode"),
+        address: text("hostAddress"),
+        name,
+    }
+}
+
+fn start_network(app: AppHandle) {
+    let hooks_app = app.clone();
+    let hooks = network::Hooks {
+        event: std::sync::Arc::new(move |name, payload| {
+            let _ = hooks_app.emit(name, payload.to_string());
+        }),
+        bridge_command: std::sync::Arc::new(|line| send_to_bridge(line)),
+        stop_bridge: std::sync::Arc::new(stop_bridge),
+    };
+    let config_app = app.clone();
+    network::start(
+        hooks,
+        std::sync::Arc::new(move || network_config(&config_app)),
+    );
+}
+
+// The shortcuts that can be changed: id, name and standard key.
+#[tauri::command]
+fn get_keybinds() -> serde_json::Value {
+    serde_json::Value::Array(
+        KEYBINDS
+            .iter()
+            .map(|(id, standard, name)| {
+                serde_json::json!({ "id": id, "name": name, "standard": standard })
+            })
+            .collect(),
+    )
+}
+
+// What the settings window shows about the two-laptop link.
+#[tauri::command]
+fn get_network_status() -> String {
+    network::status_json()
+}
+
+// This laptop's name and address, for the host to read out to the display.
+#[tauri::command]
+fn get_network_info() -> serde_json::Value {
+    serde_json::json!({
+        "addresses": network::local_addresses(),
+        "name": std::env::var("COMPUTERNAME").unwrap_or_default(),
+        "defaultPort": network::DEFAULT_PORT,
+    })
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1115,6 +1636,14 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            // Make sure the teleprompter window (and so the taskbar) has the
+            // app's icon.
+            if let (Some(window), Some(icon)) =
+                (app.get_webview_window("main"), app.default_window_icon())
+            {
+                let _ = window.set_icon(icon.clone());
+            }
+            start_network(app.handle().clone());
             start_bridge(app.handle().clone());
             start_hotkeys(app.handle());
             start_osc(app.handle().clone());
@@ -1133,6 +1662,9 @@ pub fn run() {
             load_preset,
             get_hotkey_warnings,
             set_hotkeys_paused,
+            get_network_status,
+            get_keybinds,
+            get_network_info,
             export_json,
             import_json
         ])

@@ -1,10 +1,13 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { createEventDispatcher, onDestroy } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { acceleratorFromEvent } from "$lib/hotkeys";
 
   // The hotkey, for example "Ctrl+Alt+1". Use bind:value to read it.
   export let value = "";
+
+  // Also tells the parent when the person picks or clears a key.
+  const dispatch = createEventDispatcher<{ change: string }>();
 
   let capturing = false;
   let problem = "";
@@ -46,6 +49,7 @@
     }
     if (event.key === "Backspace" || event.key === "Delete") {
       value = "";
+      dispatch("change", value);
       stop();
       return;
     }
@@ -57,6 +61,7 @@
       return;
     }
     value = result.accelerator;
+    dispatch("change", value);
     stop();
   }
 

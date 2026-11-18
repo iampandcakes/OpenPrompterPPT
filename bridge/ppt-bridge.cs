@@ -16,6 +16,8 @@
 //
 //   {"type":"clicks","slide":4,"index":1,"count":3}
 //
+//   {"type":"focus","powerpoint":true}
+//
 // "mode" is "show" while a slideshow is running, or "edit" when you are just
 // looking at the deck in normal editing view (handy for testing).
 //
@@ -30,6 +32,9 @@
 // "clicks" says how many click steps ("builds") the current slide has, and
 // which one you are on. It is only sent during a slideshow.
 //
+// "focus" says whether PowerPoint is the window in focus, which is where a
+// clicker's keys go. It is sent whenever that changes.
+//
 // WHAT IT LISTENS FOR (one command per line, on its input)
 //
 //   next          advance, like a click on your clicker
@@ -37,6 +42,7 @@
 //   goto 5        jump to slide 5
 
 using System;
+using System.Collections.Generic;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
@@ -64,6 +70,30 @@ static class Program
     static string statusLine = null;
     static string slideLine = null;
     static string clicksLine = null;
+
+    // Which window is in focus. These are Windows functions.
+    [DllImport("user32.dll")]
+    static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+    // Video and audio on the current slide (see PollVideo).
+    static string videoLine = null;
+    static string lastVideoJson = null;
+    static DateTime lastVideoCheck = DateTime.MinValue;
+    static int videoSlide = -1;
+    static List<int> videoIds = new List<int>();
+    static Dictionary<int, double> videoLengths = new Dictionary<int, double>();
+    static string videoLengthError = "";
+    static double lastVideoPosition = -1;
+
+    static string focusLine = null;
+    static int lastFocus = -1;          // -1 unknown, 0 not in focus, 1 in focus
+    static string lastFocusName = "";   // the name of the program in focus
+    static string reportedFocusName = null;
+    static uint lastFocusProcess = 0;   // the process we last looked up
+    static bool lastFocusProcessIsPowerPoint = false;
 
     // Commands from the app, waiting to be carried out.
     static ConcurrentQueue<string> commands = new ConcurrentQueue<string>();
@@ -94,6 +124,7 @@ static class Program
             if ((DateTime.UtcNow - lastRepeat).TotalSeconds >= 2)
             {
                 lastRepeat = DateTime.UtcNow;
+                if (focusLine != null) Write(focusLine);
                 if (statusLine != null)
                 {
                     Write(statusLine);
@@ -102,6 +133,7 @@ static class Program
                 {
                     if (slideLine != null) Write(slideLine);
                     if (clicksLine != null) Write(clicksLine);
+                    if (videoLine != null) Write(videoLine);
                 }
             }
 
@@ -135,8 +167,62 @@ static class Program
                 SetStatus("no_powerpoint");
             }
 
+            PollFocus(app != null);
+
             Thread.Sleep(150);
         }
+    }
+
+    // Reports when PowerPoint gains or loses focus. Focus matters because a
+    // clicker's keys go to whichever window is in focus.
+    static void PollFocus(bool powerPointIsRunning)
+    {
+        bool focused = false;
+        if (powerPointIsRunning)
+        {
+            try
+            {
+                uint processId;
+                GetWindowThreadProcessId(GetForegroundWindow(), out processId);
+                focused = IsPowerPointProcess(processId);
+            }
+            catch (Exception)
+            {
+                focused = false;
+            }
+        }
+
+        int state = focused ? 1 : 0;
+        string shownName = powerPointIsRunning ? lastFocusName : "";
+        if (state == lastFocus && shownName == reportedFocusName) return;
+        lastFocus = state;
+        reportedFocusName = shownName;
+        focusLine = "{\"type\":\"focus\",\"powerpoint\":" + (focused ? "true" : "false") +
+                    ",\"process\":" + Quote(shownName) + "}";
+        Write(focusLine);
+    }
+
+    // Is this process PowerPoint? The answer is remembered, so the process
+    // is only looked up again when the focused window changes to another one.
+    static bool IsPowerPointProcess(uint processId)
+    {
+        if (processId == 0) { lastFocusName = ""; return false; }
+        if (processId == lastFocusProcess) return lastFocusProcessIsPowerPoint;
+
+        bool isPowerPoint = false;
+        try
+        {
+            string name = Process.GetProcessById((int)processId).ProcessName;
+            lastFocusName = name;
+            isPowerPoint = name.StartsWith("POWERPNT", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception)
+        {
+            // The process ended, or we are not allowed to look at it.
+        }
+        lastFocusProcess = processId;
+        lastFocusProcessIsPowerPoint = isPowerPoint;
+        return isPowerPoint;
     }
 
     // Looks at PowerPoint once and prints a line if anything changed.
@@ -220,11 +306,13 @@ static class Program
         if (mode == "show")
         {
             PollClicks((object)window, index);
+            PollVideo((object)window, (object)slide, index);
         }
         else
         {
             clicksLine = null;
             lastClickSlide = -1;
+            ClearVideo();
         }
     }
 
@@ -251,6 +339,137 @@ static class Program
 
         EmitClicks("{\"type\":\"clicks\",\"slide\":" + index + ",\"index\":" + current +
                    ",\"count\":" + count + "}");
+    }
+
+    // Looks for video or audio on the current slide and, if there is some,
+    // reports how far through it is. Which video is "the" video is a guess:
+    // the one that is moving, or else the one furthest along, or else the
+    // first. Times are in milliseconds. If PowerPoint will not say, the line
+    // carries an "error" message instead, so the problem can be seen.
+    static void PollVideo(object windowObject, object slideObject, int index)
+    {
+        if ((DateTime.UtcNow - lastVideoCheck).TotalMilliseconds < 400) return;
+        lastVideoCheck = DateTime.UtcNow;
+
+        bool present = false;
+        bool playing = false;
+        double position = 0;
+        double length = 0;
+        string error = "";
+
+        try
+        {
+            dynamic window = windowObject;
+            dynamic slide = slideObject;
+
+            if (index != videoSlide)
+            {
+                videoSlide = index;
+                videoIds.Clear();
+                videoLengths.Clear();
+                videoLengthError = "";
+                lastVideoPosition = -1;
+                dynamic shapes = slide.Shapes;
+                int count = shapes.Count;
+                for (int i = 1; i <= count; i++)
+                {
+                    try
+                    {
+                        dynamic shape = shapes[i];
+                        // Type 16 = a video or audio file.
+                        if (shape.Type == 16)
+                        {
+                            int id = (int)shape.Id;
+                            videoIds.Add(id);
+                            // How long it is, in milliseconds. Asked now, while
+                            // the slide is not playing, rather than every time.
+                            try { videoLengths[id] = Convert.ToDouble(shape.MediaFormat.Length); }
+                            catch (Exception ex2) { videoLengthError = "length: " + ex2.Message; }
+                        }
+                    }
+                    catch (COMException)
+                    {
+                        // Skip shapes that can't be read.
+                    }
+                }
+            }
+
+            present = videoIds.Count > 0;
+            if (present)
+            {
+                bool found = false;
+                double bestPosition = -1;
+                double bestLength = 0;
+                foreach (int id in videoIds)
+                {
+                    try
+                    {
+                        dynamic player = window.View.Player(id);
+                        double p = Convert.ToDouble(player.CurrentPosition);
+                        double l = 0;
+                        if (videoLengths.ContainsKey(id)) l = videoLengths[id];
+                        // If the length was not known, ask the player itself.
+                        if (l <= 0)
+                        {
+                            try { l = Convert.ToDouble(player.Duration); }
+                            catch (Exception) { }
+                        }
+                        if (l <= 0)
+                        {
+                            try { l = Convert.ToDouble(player.Length); }
+                            catch (Exception) { }
+                        }
+                        if (!found || p > bestPosition)
+                        {
+                            bestPosition = p;
+                            bestLength = l;
+                            found = true;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        error = ex.GetType().Name + ": " + ex.Message;
+                    }
+                }
+                if (found)
+                {
+                    position = bestPosition;
+                    length = bestLength;
+                    playing = lastVideoPosition >= 0 && position != lastVideoPosition;
+                    lastVideoPosition = position;
+                    error = "";
+                    if (length <= 0) error = "";
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            error = ex.GetType().Name + ": " + ex.Message;
+        }
+
+        string json = "{\"type\":\"video\",\"present\":" + (present ? "true" : "false") +
+                      ",\"playing\":" + (playing ? "true" : "false") +
+                      ",\"position\":" + Math.Round(position).ToString(System.Globalization.CultureInfo.InvariantCulture) +
+                      ",\"length\":" + Math.Round(length).ToString(System.Globalization.CultureInfo.InvariantCulture) +
+                      ",\"error\":" + Quote(error) +
+                      ",\"lengthNote\":" + Quote(length > 0 ? "" : videoLengthError) + "}";
+        if (json == lastVideoJson) return;
+        lastVideoJson = json;
+        videoLine = json;
+        Write(json);
+    }
+
+    // Says there is no video (when PowerPoint is not showing a slideshow).
+    static void ClearVideo()
+    {
+        videoSlide = -1;
+        videoIds.Clear();
+        lastVideoPosition = -1;
+        string json = "{\"type\":\"video\",\"present\":false,\"playing\":false,\"position\":0,\"length\":0,\"error\":\"\",\"lengthNote\":\"\"}";
+        if (json == lastVideoJson) return;
+        lastVideoJson = json;
+        videoLine = json;
+        Write(json);
     }
 
     // The number of the next slide that will be shown, skipping hidden slides.
