@@ -26,7 +26,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -770,23 +770,43 @@ fn run(hooks: Hooks, generation: u64, config: Config) {
     // Readings not sent since the last one that was, and why (for the log).
     let (mut skipped_silent, mut skipped_stale) = (0u32, 0u32);
 
-    while alive() {
-        match receiver.recv_timeout(Duration::from_millis(50)) {
-            Ok((samples, rate)) => {
-                if resampler.as_ref().map(|(r, _)| *r) != Some(rate) {
-                    resampler = Some((rate, Resampler::new(rate, WHISPER_RATE)));
-                }
-                if let Some((_, resampler)) = resampler.as_mut() {
-                    scratch.clear();
-                    resampler.process(&samples, &mut scratch);
-                    for frame in scratch.chunks_exact(FRAME) {
-                        floor.update(frame_db(frame));
-                    }
-                    window.push(&scratch);
-                }
+    let mut take_in = |samples: Vec<f32>, rate: u32, window: &mut Window, floor: &mut NoiseFloor| {
+        if resampler.as_ref().map(|(r, _)| *r) != Some(rate) {
+            resampler = Some((rate, Resampler::new(rate, WHISPER_RATE)));
+        }
+        if let Some((_, resampler)) = resampler.as_mut() {
+            scratch.clear();
+            resampler.process(&samples, &mut scratch);
+            for frame in scratch.chunks_exact(FRAME) {
+                floor.update(frame_db(frame));
             }
+            window.push(&scratch);
+        }
+    };
+
+    while alive() {
+        // Wait briefly for sound, then take in everything else already
+        // waiting. Asking Whisper takes a second or two and the microphone
+        // keeps sending meanwhile: taking only one piece per pass would leave
+        // the window stuck on old sound while the queue grows without end.
+        match receiver.recv_timeout(Duration::from_millis(50)) {
+            Ok((samples, rate)) => take_in(samples, rate, &mut window, &mut floor),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
+        }
+        let mut disconnected = false;
+        loop {
+            match receiver.try_recv() {
+                Ok((samples, rate)) => take_in(samples, rate, &mut window, &mut floor),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        if disconnected {
+            break;
         }
 
         if is_paused() {
@@ -1216,6 +1236,9 @@ mod tests {
         Chunked(&'static str),
         Status(u16),
         Garbage,
+        // Like Json, but takes this many milliseconds to answer (like a real,
+        // busy Whisper).
+        Slow(&'static str, u64),
     }
 
     // A stand-in for the helper: answers every request the same way, and
@@ -1253,6 +1276,7 @@ mod tests {
                         }
                     }
                 }
+                let had_sound = !data.is_empty();
                 record.lock().unwrap().push(data);
                 let reply = match &mode {
                     Mode::Json(text) => {
@@ -1266,6 +1290,13 @@ mod tests {
                     }
                     Mode::Status(code) => format!("HTTP/1.1 {code} Oops\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
                     Mode::Garbage => "this is not http".to_string(),
+                    Mode::Slow(text, ms) => {
+                        if had_sound {
+                            thread::sleep(Duration::from_millis(*ms));
+                        }
+                        let body = format!("{{\"text\":{}}}", json_string(text));
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                    }
                 };
                 let _ = stream.write_all(reply.as_bytes());
             }
@@ -1510,6 +1541,52 @@ mod tests {
         GENERATION.fetch_add(1, Ordering::SeqCst);
         thread::sleep(Duration::from_millis(400));
         assert_eq!(*r.audio_stopped.lock().unwrap(), stops_before);
+        let _ = std::fs::remove_dir_all(&empty);
+        *lock(&FEED) = None;
+    }
+
+    // Whisper is slow, and the microphone keeps sending while it works. The
+    // window must keep up with the sound rather than stick on the first few
+    // seconds while the rest piles up unheard.
+    #[test]
+    fn the_window_keeps_up_while_whisper_is_slow() {
+        let _turn = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+        set_paused(false);
+        let (port, seen) = stub_helper(Mode::Slow("And so it goes.", 700));
+        let r = recorder();
+        let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+        let empty = temp_folder("slow");
+        let config = config_for(port, empty.clone());
+        {
+            let hooks = r.hooks.clone();
+            thread::spawn(move || run(hooks, generation, config));
+        }
+        wait_for("listening", || last_state(&r.events) == "listening");
+
+        // 10 seconds of speech in small (10 ms) pieces, as a sound card sends
+        // it, at real speed.
+        let speech = tone(48_000, 10.0, 0.1);
+        for chunk in speech.chunks(480) {
+            feed(chunk, 48_000);
+            thread::sleep(Duration::from_millis(10));
+        }
+        let before = requests(&seen).len();
+        wait_for("a reading after the speech", || requests(&seen).len() > before + 1);
+
+        // The latest readings hold a full window, not a sliver of it.
+        let windows: Vec<f64> = r
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(n, _)| n == "voice-text")
+            .map(|(_, p)| serde_json::from_str::<serde_json::Value>(p).unwrap()["window"].as_f64().unwrap())
+            .collect();
+        let latest = *windows.last().expect("readings");
+        assert!(latest >= WINDOW_SECONDS as f64 - 0.5, "window stuck at {latest} s (all: {windows:?})");
+
+        GENERATION.fetch_add(1, Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(200));
         let _ = std::fs::remove_dir_all(&empty);
         *lock(&FEED) = None;
     }
