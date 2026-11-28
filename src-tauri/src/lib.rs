@@ -2,8 +2,11 @@
 // Rust warns about. This switches that warning off.
 #![allow(non_snake_case)]
 
+mod audio;
 mod network;
 mod secure;
+mod installer;
+mod voice;
 
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
@@ -336,10 +339,16 @@ const DEFAULT_GLOBAL_KEYS: [&str; 6] = [
     "mirrorSettingsWindow",
 ];
 
-// Settings that belong to this laptop, not to a preset: what job it does in
-// a two-laptop setup, and how to reach the other laptop. Presets never
-// change these.
-const MACHINE_KEYS: [&str; 8] = [
+// Settings that belong to this laptop, not to a preset: which microphone it
+// uses, what job it does in a two-laptop setup, and how to reach the other
+// laptop. Presets never change these.
+const MACHINE_KEYS: [&str; 14] = [
+    "micDevice",
+    "micAutoGain",
+    "micGainDb",
+    "voiceModel",
+    "voiceThreads",
+    "voicePort",
     "role",
     "networkPort",
     "hostAddress",
@@ -552,7 +561,7 @@ fn load_preset(app: AppHandle, id: String) {
 // Every keyboard shortcut that can be changed in the settings:
 // (action, standard key, name shown in the settings).
 // The action is a command that send_control understands.
-const KEYBINDS: [(&str, &str, &str); 14] = [
+const KEYBINDS: [(&str, &str, &str); 15] = [
     ("toggle", "Ctrl+Alt+Space", "Play or pause scrolling"),
     ("faster", "Ctrl+Alt+Equal", "Faster"),
     ("slower", "Ctrl+Alt+Minus", "Slower"),
@@ -567,6 +576,7 @@ const KEYBINDS: [(&str, &str, &str); 14] = [
     ("settings", "Ctrl+Alt+S", "Open or close the settings"),
     ("bar", "Ctrl+Alt+H", "Show or hide the top bar"),
     ("fullscreen", "Ctrl+Alt+F", "Full screen on or off"),
+    ("voice", "Ctrl+Alt+V", "Pause or resume voice follow"),
 ];
 
 // The key for every action: the one saved in the settings, or the standard
@@ -1285,6 +1295,8 @@ fn start_hotkeys(app: &AppHandle) {
 //   /prompter/next          next slide (or the next click, like a clicker)
 //   /prompter/previous      previous slide (or the previous click)
 //   /prompter/goto 5        jump to slide 5
+//   /prompter/voice         pause or resume voice follow
+//   /prompter/voice 1       resume voice follow (0 = pause)
 //   /prompter/ontop         toggle keep-on-top
 //   /prompter/ontop 1       keep-on-top on (0 = off)
 //   /prompter/text/bigger   make the text bigger
@@ -1394,6 +1406,11 @@ fn handle_osc_message(app: &AppHandle, message: &OscMessage) {
             Some(v) if v >= 0.5 => send_control(app, "fullscreen:on"),
             Some(_) => send_control(app, "fullscreen:off"),
             None => send_control(app, "fullscreen"),
+        },
+        "voice" => match value {
+            Some(v) if v >= 0.5 => send_control(app, "voice:on"),
+            Some(_) => send_control(app, "voice:off"),
+            None => send_control(app, "voice"),
         },
         "speed" => {
             if let Some(v) = value {
@@ -1621,6 +1638,213 @@ fn get_network_info() -> serde_json::Value {
     })
 }
 
+// ---------------------------------------------------------------------
+// Microphone (for voice follow)
+// ---------------------------------------------------------------------
+
+fn audio_hooks(app: &AppHandle) -> audio::Hooks {
+    let app = app.clone();
+    audio::Hooks {
+        event: std::sync::Arc::new(move |name, payload| {
+            let _ = app.emit(name, payload.to_string());
+        }),
+    }
+}
+
+// The microphones this laptop has. This is async so it runs off the main
+// thread, which is where the sound system likes not to be asked.
+#[tauri::command]
+async fn list_audio_inputs() -> serde_json::Value {
+    serde_json::Value::Array(
+        audio::list_inputs()
+            .into_iter()
+            .map(|input| {
+                serde_json::json!({ "id": input.id, "name": input.name, "isDefault": input.is_default })
+            })
+            .collect(),
+    )
+}
+
+// Starts listening so the settings window can show the level meter.
+#[tauri::command]
+fn start_audio_test(app: AppHandle, device: String, auto_gain: bool, manual_gain_db: f64) {
+    audio::start(
+        audio_hooks(&app),
+        audio::Settings {
+            device,
+            auto_gain,
+            manual_gain_db: manual_gain_db as f32,
+        },
+    );
+}
+
+#[tauri::command]
+fn stop_audio_test() {
+    audio::stop();
+}
+
+// The settings window says this every couple of seconds while it is watching.
+#[tauri::command]
+fn audio_keep_alive() {
+    audio::keep_alive();
+}
+
+#[tauri::command]
+fn set_audio_gain(auto_gain: bool, manual_gain_db: f64) {
+    audio::set_gain(auto_gain, manual_gain_db as f32);
+}
+
+// ---------------------------------------------------------------------
+// Voice follow: listening to the speaker so the notes can scroll by
+// themselves. The listening and the speech recognition are in audio.rs and
+// voice.rs; the page (follow.ts) works out where the speaker is.
+// ---------------------------------------------------------------------
+
+// Where the speech helper program and its model go.
+fn voice_folder(app: &AppHandle) -> PathBuf {
+    config_folder(app)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("whisper")
+}
+
+fn voice_config(app: &AppHandle) -> voice::Config {
+    let settings = read_settings(app);
+    let flag = |key: &str, default: bool| {
+        settings.get(key).and_then(|v| v.as_bool()).unwrap_or(default)
+    };
+    let number = |key: &str| settings.get(key).and_then(|v| v.as_f64());
+    let text = |key: &str| {
+        settings
+            .get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .unwrap_or(4);
+    let threads = match number("voiceThreads") {
+        Some(n) if n >= 1.0 => (n as u32).min(32),
+        _ => (cores / 2).clamp(2, 8),
+    };
+    let port = number("voicePort")
+        .filter(|p| *p >= 1024.0 && *p <= 65535.0)
+        .map(|p| p as u16)
+        .unwrap_or(8178);
+    voice::Config {
+        enabled: flag("voiceFollow", false),
+        device: text("micDevice"),
+        auto_gain: flag("micAutoGain", true),
+        gain_db: number("micGainDb").unwrap_or(0.0) as f32,
+        folder: voice_folder(app),
+        model: text("voiceModel"),
+        port,
+        threads,
+        language: "en".to_string(),
+        interval_ms: 1000,
+    }
+}
+
+fn start_voice(app: AppHandle) {
+    let event_app = app.clone();
+    let audio_app = app.clone();
+    let hooks = voice::Hooks {
+        event: std::sync::Arc::new(move |name, payload| {
+            let _ = event_app.emit(name, payload.to_string());
+        }),
+        start_audio: std::sync::Arc::new(move |device, auto_gain, manual_gain_db| {
+            audio::start_persistent(
+                audio_hooks(&audio_app),
+                audio::Settings {
+                    device,
+                    auto_gain,
+                    manual_gain_db,
+                },
+            );
+        }),
+        stop_audio: std::sync::Arc::new(audio::stop_persistent),
+    };
+    let config_app = app.clone();
+    voice::start(
+        hooks,
+        std::sync::Arc::new(move || voice_config(&config_app)),
+    );
+}
+
+// What the settings window shows about voice follow.
+#[tauri::command]
+fn get_voice_status() -> String {
+    voice::status_json()
+}
+
+// Whether the helper program and a model have been found, and where they go.
+#[tauri::command]
+fn get_voice_files(app: AppHandle) -> serde_json::Value {
+    let settings = read_settings(&app);
+    let model = settings
+        .get("voiceModel")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    voice::files_report(&voice_folder(&app), &model)
+}
+
+// Opens the folder for the helper program and model in Explorer.
+#[tauri::command]
+fn open_voice_folder(app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let folder = voice_folder(&app);
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    app.opener()
+        .open_path(folder.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+// Pausing voice follow also stops sending sound to the speech helper.
+#[tauri::command]
+fn set_voice_paused(paused: bool) {
+    voice::set_paused(paused);
+}
+
+// The words around the speaker's place in the notes, offered to the speech
+// recogniser as a hint. An empty text turns the hint off.
+#[tauri::command]
+fn set_voice_hint(text: String) {
+    voice::set_hint(&text);
+}
+
+// ---- Automatic set-up of the speech helper and model (installer.rs) ----
+
+// What the settings window needs to offer the choices.
+#[tauri::command]
+fn get_voice_install_options() -> serde_json::Value {
+    installer::options_json(&installer::Catalog::official())
+}
+
+// Starts downloading the helper (if missing) and the chosen model.
+// Progress arrives as "voice-install" events.
+#[tauri::command]
+fn start_voice_install(app: AppHandle, model: String) -> Result<(), String> {
+    if !cfg!(all(windows, target_arch = "x86_64")) {
+        return Err("Automatic set-up is only available for 64-bit Windows.".to_string());
+    }
+    let event_app = app.clone();
+    installer::start(
+        voice_folder(&app),
+        model,
+        installer::Catalog::official(),
+        std::sync::Arc::new(move |name, payload| {
+            let _ = event_app.emit(name, payload.to_string());
+        }),
+    )
+}
+
+#[tauri::command]
+fn cancel_voice_install() {
+    installer::cancel();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1648,6 +1872,7 @@ pub fn run() {
             start_bridge(app.handle().clone());
             start_hotkeys(app.handle());
             start_osc(app.handle().clone());
+            start_voice(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1666,9 +1891,28 @@ pub fn run() {
             get_network_status,
             get_keybinds,
             get_network_info,
+            list_audio_inputs,
+            start_audio_test,
+            stop_audio_test,
+            audio_keep_alive,
+            set_audio_gain,
+            get_voice_status,
+            get_voice_files,
+            open_voice_folder,
+            set_voice_paused,
+            set_voice_hint,
+            get_voice_install_options,
+            start_voice_install,
+            cancel_voice_install,
             export_json,
             import_json
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, event| {
+            // Stop the speech helper program when the app closes.
+            if let tauri::RunEvent::Exit = event {
+                voice::shutdown();
+            }
+        });
 }

@@ -30,6 +30,7 @@ spake2 = "0.4"
 chacha20poly1305 = "0.10"
 hkdf = "0.12"
 sha2 = "0.10"
+cpal = "0.18"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

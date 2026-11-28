@@ -157,6 +157,7 @@ pub fn is_local_address(ip: IpAddr) -> bool {
 
 // Compares two texts without stopping at the first difference, so the time
 // taken does not give away how much of the code was right.
+#[cfg(test)]
 pub fn same_code(a: &str, b: &str) -> bool {
     let a = a.as_bytes();
     let b = b.as_bytes();

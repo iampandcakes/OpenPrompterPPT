@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
-  import { listen } from "@tauri-apps/api/event";
+  import { listen, emit } from "@tauri-apps/api/event";
   import { invoke } from "@tauri-apps/api/core";
   import {
     DEFAULTS,
@@ -11,6 +11,9 @@
   import type { Settings } from "$lib/settings";
   import { loadFolderFonts } from "$lib/fonts";
   import { formatClock } from "$lib/clock";
+  import { Follower } from "$lib/follow";
+  import type { FollowState } from "$lib/follow";
+  import { wordOffsets, offsetOfWord, wordAtOffset } from "$lib/voicepos";
 
   type Run = {
     t: string;
@@ -137,6 +140,188 @@
   let viewport: HTMLDivElement;
   let content: HTMLDivElement;
 
+  // ---- Voice follow ----
+  // The Rust side listens and sends the words it hears ("voice-text"). The
+  // follower (follow.ts) works out where those words are in the notes, and
+  // the page eases the notes to that spot.
+  const follower = new Follower("");
+  let offsets: number[] = [];
+  let voiceTarget: number | null = null; // where the notes are easing to
+  let voiceState = "off"; // from Rust: off, needsFiles, loading, listening, paused, error
+  let voiceDetail = "";
+  let voicePaused = false;
+  let followState: FollowState = "waiting";
+  let notesPlain = ""; // the notes as plain text, the way the follower counts their words
+
+  // ---- The diagnostics log (shown in Settings > Voice follow) ----
+  // Kept here because the matcher lives in this window. The settings window
+  // asks for the log when it opens and then receives each new line live.
+  type LogEntry = Record<string, unknown>;
+  let voiceLog: LogEntry[] = [];
+  function pushLog(entry: LogEntry) {
+    voiceLog = [...voiceLog, entry].slice(-300);
+    emit("voice-log-entry", entry).catch(() => {});
+  }
+  function logNote(text: string) {
+    pushLog({ kind: "note", at: Date.now(), text });
+  }
+  function sendLogDump() {
+    emit("voice-log-dump", voiceLog).catch(() => {});
+  }
+
+  // ---- Giving the recogniser the notes as a hint (a setting, off by default) ----
+  let hintSentFor = -1000;
+  let hintOn = false;
+  function sendHint(force = false) {
+    const wanted = s.voiceFollow && s.voiceHint && notesPlain.length > 0;
+    if (!wanted) {
+      if (hintOn) {
+        hintOn = false;
+        invoke("set_voice_hint", { text: "" }).catch(() => {});
+      }
+      return;
+    }
+    const tokens = follower.tokens;
+    if (tokens.length === 0) return;
+    const position = follower.current().position;
+    if (!force && Math.abs(position - hintSentFor) < 8) return;
+    hintSentFor = position;
+    // A little before the place, and what is coming up.
+    const first = tokens[Math.max(0, Math.min(tokens.length - 1, position - 25))];
+    const last = tokens[Math.min(tokens.length - 1, position + 60)];
+    hintOn = true;
+    invoke("set_voice_hint", { text: notesPlain.slice(first.start, last.end) }).catch(() => {});
+  }
+  $: {
+    // Turning the setting on or off takes effect straight away.
+    s.voiceFollow;
+    s.voiceHint;
+    sendHint(true);
+  }
+  const VOICE_EASE = 4; // higher = quicker catch up
+
+  // Measure the notes again (new slide, new text size, window resized).
+  // `restart` is true on a new slide: following starts again at the top.
+  function rebuildFollower(restart: boolean) {
+    if (!content) return;
+    const texts = Array.from(content.querySelectorAll<HTMLElement>(":scope > .para .text")).map(
+      (e) => e.textContent ?? ""
+    );
+    const keep = follower.current().position;
+    notesPlain = texts.join("\n");
+    follower.setNotes(notesPlain);
+    offsets = wordOffsets(content);
+    if (restart) {
+      followState = "waiting";
+      voiceTarget = null;
+      logNote("Slide " + slide + ": " + follower.wordCount + " words of notes. Following starts at the top.");
+    } else {
+      follower.moveTo(keep);
+    }
+    sendHint(true);
+  }
+
+  // The operator moved the notes (wheel, nudge, top): voice follow carries on from there.
+  function reanchor(y: number) {
+    voiceTarget = null;
+    if (offsets.length > 0) {
+      const word = wordAtOffset(offsets, y);
+      follower.moveTo(word);
+      if (s.voiceFollow) logNote("You moved the notes. Following carries on from word " + word + ".");
+      sendHint();
+    }
+  }
+
+  function handleVoiceStatus(event: { payload: unknown }) {
+    try {
+      const raw = event.payload;
+      const status = (typeof raw === "string" ? JSON.parse(raw) : raw) as { state: string; detail: string };
+      voiceState = status.state;
+      voiceDetail = status.detail;
+    } catch {
+      // ignore a bad status
+    }
+  }
+
+  type Reading = {
+    seq: number;
+    text: string;
+    ms: number;
+    window?: number;
+    speech?: number;
+    newest?: number;
+    floor?: number;
+    threshold?: number;
+    hinted?: boolean;
+    skippedSilent?: number;
+    skippedStale?: number;
+    ignored?: string;
+  };
+
+  function handleVoiceText(event: { payload: unknown }) {
+    if (!s.voiceFollow || slide === 0) return;
+    try {
+      const raw = event.payload;
+      const heard = (typeof raw === "string" ? JSON.parse(raw) : raw) as Reading;
+      const entry: LogEntry = { kind: "reading", at: Date.now(), slide, ...heard };
+      if (voicePaused) {
+        pushLog({ ...entry, ignored: "voice follow is paused" });
+        return;
+      }
+      if (heard.ignored) {
+        pushLog(entry);
+        return;
+      }
+      const update = follower.hear(heard.text);
+      followState = update.state;
+      pushLog({
+        ...entry,
+        state: update.state,
+        position: update.position,
+        words: follower.wordCount,
+        moved: update.moved,
+        confidence: update.confidence,
+        score: update.score,
+        used: update.words,
+        why: update.why,
+      });
+      if (update.moved && offsets.length > 0) {
+        const y = offsetOfWord(offsets, update.position);
+        if (y !== null) voiceTarget = y;
+        sendHint();
+      }
+    } catch {
+      // ignore a bad reading
+    }
+  }
+
+  function setVoicePaused(paused: boolean) {
+    voicePaused = paused;
+    if (paused) voiceTarget = null;
+    logNote(paused ? "Voice follow paused." : "Voice follow resumed.");
+    invoke("set_voice_paused", { paused }).catch(() => {});
+  }
+
+  // What the voice label says, and whether to show it at all.
+  let voiceLabel = "";
+  $: voiceLabel = !s.voiceFollow
+    ? ""
+    : voicePaused
+      ? "Voice paused"
+      : voiceState === "needsFiles"
+        ? "Voice: files missing"
+        : voiceState === "error"
+          ? "Voice: error"
+          : voiceState === "loading"
+            ? "Voice: starting..."
+            : voiceState === "listening"
+              ? followState === "unsure"
+                ? "Voice: unsure"
+                : followState === "following"
+                  ? "Voice: following"
+                  : "Voice: listening"
+              : "";
+
   function setPos(value: number) {
     if (!viewport || !content) return;
     const max = Math.max(0, content.scrollHeight - viewport.clientHeight);
@@ -204,7 +389,10 @@
     root.setProperty("--strip-ox", next.stripOffsetX + "px");
 
     if (lookChanged) renderNotes();
-    tick().then(layout);
+    tick().then(() => {
+      layout();
+      rebuildFollower(false);
+    });
   }
 
   // The web strip margins can be large, but the page in the strip always
@@ -232,6 +420,15 @@
     if (playing) {
       setPos(pos + level * PIXELS_PER_LEVEL * seconds);
     }
+    if (voiceTarget !== null) {
+      const gap = voiceTarget - pos;
+      if (Math.abs(gap) < 0.5) {
+        setPos(voiceTarget);
+        voiceTarget = null;
+      } else {
+        setPos(pos + gap * (1 - Math.exp(-seconds * VOICE_EASE)));
+      }
+    }
     if (pending !== 0) {
       if (Math.abs(pending) <= 0.5) {
         setPos(pos + pending);
@@ -250,6 +447,7 @@
 
   function onWheel(event: WheelEvent) {
     setPos(pos + event.deltaY);
+    reanchor(pos);
   }
 
   function onResize() {
@@ -370,6 +568,8 @@
     );
   }
 
+  let restartFollow = false; // set when a new slide's notes are about to be drawn
+
   // Draws the notes (and the look ahead, if it is shown after them).
   function renderNotes() {
     if (slide === 0) {
@@ -377,7 +577,12 @@
       return;
     }
     notesHtml = toHtml(current) + nextBlockHtml();
-    tick().then(layout);
+    const fresh = restartFollow;
+    restartFollow = false;
+    tick().then(() => {
+      layout();
+      rebuildFollower(fresh);
+    });
   }
 
   // How far down the notes the next slide's first paragraph starts, measured
@@ -463,6 +668,7 @@
         clicksCount = 0;
       }
       status = "";
+      if (changed) restartFollow = true;
       renderNotes();
 
       let target = pos;
@@ -518,6 +724,9 @@
 
   onMount(() => {
     loadSettings().then(applySettings);
+    invoke<string>("get_voice_status")
+      .then((raw) => handleVoiceStatus({ payload: raw }))
+      .catch(() => {});
     refreshPresetName();
     // Fonts from the "fonts" folder change the size of the text, so
     // measure again once they have loaded.
@@ -526,6 +735,12 @@
     const unlisteners = [
       listen<string>("bridge-event", handleBridge),
       listen<string>("control", handleControl),
+      listen<unknown>("voice-status", handleVoiceStatus),
+      listen<unknown>("voice-text", handleVoiceText),
+      listen<unknown>("voice-log-request", sendLogDump),
+      listen<unknown>("voice-log-clear", () => {
+        voiceLog = [];
+      }),
       listen<boolean>("ontop", (event) => {
         onTop = event.payload;
       }),
@@ -555,7 +770,10 @@
     viewport.addEventListener("wheel", onWheel, { passive: true });
     window.addEventListener("resize", onResize);
     window.addEventListener("resize", onStripResize);
-    const resizeObserver = new ResizeObserver(() => layout());
+    const resizeObserver = new ResizeObserver(() => {
+      layout();
+      rebuildFollower(false);
+    });
     resizeObserver.observe(viewport);
     frameId = requestAnimationFrame(frame);
 
@@ -595,12 +813,22 @@
     }
     if (command === "faster") level = Math.min(MAX_LEVEL, level + 1);
     if (command === "slower") level = Math.max(MIN_LEVEL, level - 1);
-    if (command === "up") pending -= s.nudge;
-    if (command === "down") pending += s.nudge;
+    if (command === "up") {
+      pending -= s.nudge;
+      reanchor(pos + pending);
+    }
+    if (command === "down") {
+      pending += s.nudge;
+      reanchor(pos + pending);
+    }
     if (command === "top") {
       pending = 0;
       setPos(0);
+      reanchor(0);
     }
+    if (command === "voice") setVoicePaused(!voicePaused);
+    if (command === "voice:on") setVoicePaused(false);
+    if (command === "voice:off") setVoicePaused(true);
     if (command === "bar") {
       barOverride = !(barOverride ?? s.barPosition !== "off");
       // The notes area changes height, so measure it again.
@@ -669,6 +897,7 @@
           <span class="ctl-text">
             {playing ? "Playing" : "Paused"}
             &middot; Speed {level}
+            {#if s.voiceFollow}&middot; {voicePaused ? "Voice Paused" : "Voice"}{/if}
             {#if onTop}&middot; On-Top{/if}
             &middot;
           </span>
@@ -711,6 +940,17 @@
       </div>
     {/if}
     <div class="notes" bind:this={content}>{@html notesHtml}</div>
+    {#if s.voiceFollow && s.voiceIndicator && voiceLabel}
+      <div
+        class="voice-pill"
+        class:good={voiceLabel === "Voice: following"}
+        class:warn={voiceLabel === "Voice: unsure" || voiceLabel === "Voice paused"}
+        class:bad={voiceLabel === "Voice: error" || voiceLabel === "Voice: files missing"}
+        title={voiceDetail}
+      >
+        {voiceLabel}
+      </div>
+    {/if}
     {#if s.dimOutside}
       <div class="dim dim-top"></div>
       <div class="dim dim-bottom"></div>
@@ -928,6 +1168,31 @@
     background: #3a3a3a;
     color: #ffffff;
     text-decoration: none;
+  }
+  .voice-pill {
+    position: absolute;
+    right: 0.6rem;
+    top: 0.5rem;
+    z-index: 5;
+    padding: 0.15rem 0.7rem;
+    border-radius: 999px;
+    background: rgba(40, 40, 44, 0.85);
+    color: #d0d0d4;
+    font-family: sans-serif;
+    font-size: 0.85rem;
+    pointer-events: none;
+  }
+  .voice-pill.good {
+    background: rgba(20, 90, 45, 0.9);
+    color: #b5f2c8;
+  }
+  .voice-pill.warn {
+    background: rgba(120, 90, 15, 0.92);
+    color: #ffe3a0;
+  }
+  .voice-pill.bad {
+    background: rgba(130, 40, 25, 0.92);
+    color: #ffc4b4;
   }
   .toast {
     position: fixed;

@@ -7,6 +7,9 @@
   import OptionalColor from "$lib/OptionalColor.svelte";
   import ScopeToggle from "$lib/ScopeToggle.svelte";
   import KeybindList from "$lib/KeybindList.svelte";
+  import MicSettings from "$lib/MicSettings.svelte";
+  import VoiceSettings from "$lib/VoiceSettings.svelte";
+  import VoiceLog from "$lib/VoiceLog.svelte";
   import {
     DEFAULTS,
     FONT_CHOICES,
@@ -82,6 +85,7 @@
     { id: "strip", name: "Web strip", words: "web page timer ontime url iframe margin offset" },
     { id: "topbar", name: "Top bar", words: "status clock time size colour builds slide info video bar position top bottom" },
     { id: "keys", name: "Keyboard", words: "shortcuts hotkeys keybinds keys rebind clicker osc companion port import export" },
+    { id: "voice", name: "Voice follow", words: "diagnostics log hint prompt noise whisper model helper offline speech recognition microphone mic input audio sound gain level meter volume listen speech voice follow auto scroll" },
     { id: "network", name: "Network", words: "two laptops host display pairing code address port remote cross computer wifi ethernet" },
     { id: "window", name: "Window", words: "on top focus warning clicker light connection status line hotkeys icon" },
   ];
@@ -660,6 +664,26 @@
       <span>OSC port for Companion (restart the app after changing)</span>
       <input type="number" min="1024" max="65535" bind:value={settings.oscPort} />
     </label>
+  </section>
+
+  <section class="sec" data-id="voice">
+    <h2>Voice follow</h2>
+    <VoiceSettings
+      bind:enabled={settings.voiceFollow}
+      bind:indicator={settings.voiceIndicator}
+      bind:hint={settings.voiceHint}
+      bind:model={settings.voiceModel}
+      bind:threads={settings.voiceThreads}
+      bind:port={settings.voicePort}
+    />
+    <h3 class="sub">Microphone</h3>
+    <MicSettings
+      bind:device={settings.micDevice}
+      bind:autoGain={settings.micAutoGain}
+      bind:gainDb={settings.micGainDb}
+    />
+    <h3 class="sub">Diagnostics log</h3>
+    <VoiceLog model={settings.voiceModel} threads={settings.voiceThreads} port={settings.voicePort} hint={settings.voiceHint} />
   </section>
 
   <section class="sec" data-id="network">

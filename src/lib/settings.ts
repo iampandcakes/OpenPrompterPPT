@@ -46,6 +46,17 @@ export type Settings = {
   keybinds: Record<string, string>; // keyboard shortcuts that differ from the standard ones
   hotkeysEnabled: boolean; // off = this laptop registers no keyboard shortcuts at all
   oscPort: number; // the port Companion / OSC messages are sent to (restart to change)
+  // Microphone for voice follow. These belong to this laptop, not to presets.
+  micDevice: string; // an id from the list of inputs, or "" for the system default
+  micAutoGain: boolean; // keep the voice at a steady level automatically
+  micGainDb: number; // the gain to use when automatic gain is off (-20 to +30)
+  // Voice follow: the notes scroll by following the speaker's voice.
+  voiceFollow: boolean;
+  voiceHint: boolean; // give the speech recogniser the words around the current place in the notes as a hint
+  voiceIndicator: boolean; // show a small "Following / Unsure" label over the notes
+  voiceModel: string; // the speech model's file name, or "" to choose one automatically (this laptop only)
+  voiceThreads: number; // processor threads for speech recognition, 0 = automatic (this laptop only)
+  voicePort: number; // the port the speech helper listens on (this laptop only)
   role: "standalone" | "host" | "display"; // this laptop's job in a two-laptop setup
   networkPort: number; // the port the host listens on
   hostAddress: string; // the host laptop's address (display laptops only)
@@ -138,6 +149,15 @@ export const DEFAULTS: Settings = {
   keybinds: {},
   hotkeysEnabled: true,
   oscPort: 9000,
+  micDevice: "",
+  micAutoGain: true,
+  micGainDb: 0,
+  voiceFollow: false,
+  voiceHint: false,
+  voiceIndicator: true,
+  voiceModel: "",
+  voiceThreads: 0,
+  voicePort: 8178,
   role: "standalone",
   networkPort: 9100,
   hostAddress: "",
@@ -228,6 +248,15 @@ export const SETTING_LABELS: Record<keyof Settings, string> = {
   keybinds: "Keyboard shortcuts",
   hotkeysEnabled: "Keyboard shortcuts on this laptop",
   oscPort: "OSC port",
+  micDevice: "Microphone",
+  micAutoGain: "Automatic microphone gain",
+  micGainDb: "Manual microphone gain",
+  voiceFollow: "Voice follow",
+  voiceHint: "Give the speech recogniser the notes as a hint",
+  voiceIndicator: "Voice follow label on the notes",
+  voiceModel: "Speech model file",
+  voiceThreads: "Speech recognition threads",
+  voicePort: "Speech helper port",
   role: "This laptop's job",
   networkPort: "Network port",
   hostAddress: "Host laptop address",
@@ -283,6 +312,12 @@ export const MACHINE_KEYS: string[] = [
   "keybinds",
   "hotkeysEnabled",
   "oscPort",
+  "micDevice",
+  "micAutoGain",
+  "micGainDb",
+  "voiceModel",
+  "voiceThreads",
+  "voicePort",
 ];
 
 // Every setting a preset can remember (all of them except the list of
