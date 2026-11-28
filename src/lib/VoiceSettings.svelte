@@ -156,26 +156,24 @@
 <div class="voice">
   <label class="check">
     <input type="checkbox" bind:checked={enabled} />
-    <span>Follow the speaker's voice (the notes scroll by themselves)</span>
+    <span>Follow the speaker's voice</span>
   </label>
   <p class="note">
-    Following starts at the top of the notes on every slide. Scrolling or nudging the notes yourself
-    makes it carry on from where you put them. Ctrl+Alt+V (or a Companion button) pauses and resumes it.
+    The notes scroll by themselves as the speaker reads. Each slide starts at the top of its notes. If you
+    scroll or nudge, following carries on from there. Ctrl+Alt+V (or a Companion button) pauses it.
   </p>
   <label class="check">
     <input type="checkbox" bind:checked={indicator} />
-    <span>Show a small "Following / Unsure" label over the notes</span>
+    <span>Show a "Following / Unsure" label over the notes</span>
   </label>
 
   <label class="check">
     <input type="checkbox" bind:checked={hint} />
-    <span>Give the speech recogniser the notes as a hint (experimental)</span>
+    <span>Use the notes as a hint (recommended)</span>
   </label>
   <p class="note">
-    Whisper is shown the words around your place in the notes, so names and technical words are more likely
-    to be spelled the way the notes spell them. It helps most with scripted speeches. If the speaker
-    ad-libs a lot it can pull the recogniser towards the script, so try it both ways. The Diagnostics log
-    shows whether it is on.
+    Helps names and technical words come out the way the notes spell them. Best for scripted talks. If the
+    speaker goes off script a lot, try it off too.
   </p>
 
   <p class="status" class:good={statusKind === "good"} class:bad={statusKind === "bad"}>{statusText}</p>
@@ -189,9 +187,9 @@
         <p class="note">{installOptions.reason}</p>
       {:else}
         <p class="note">
-          Downloads the speech helper (about {installOptions.helperMb} MB) and the model you choose, and checks
-          both. It needs the internet once; after that voice follow works offline. To set up a laptop with no
-          internet, copy this whole folder from one that is already set up.
+          Downloads the speech helper (about {installOptions.helperMb} MB) and the model you choose. This needs
+          the internet once; after that voice follow works offline. For a laptop with no internet, copy the
+          folder below from one that is already set up.
         </p>
         <div class="models" role="radiogroup" aria-label="Speech model">
           {#each installOptions.models as option}
@@ -218,9 +216,8 @@
 
   <h3>Speech helper files</h3>
   <p class="note">
-    Voice follow runs offline using Whisper. It needs two files in one folder: the helper program
-    (<code>whisper-server.exe</code>) and a model (a <code>ggml-....bin</code> file, such as
-    <code>ggml-small.en.bin</code>).
+    Voice follow runs offline using Whisper. This folder needs the helper program
+    (<code>whisper-server.exe</code>) and a model file (<code>ggml-....bin</code>).
   </p>
   <ul class="files">
     <li class:ok={files?.program} class:missing={files && !files.program}>
@@ -241,8 +238,8 @@
 
   <h3>Advanced (this laptop only)</h3>
   <label class="field">
-    <span>Model file name (leave empty to choose automatically)</span>
-    <input type="text" bind:value={model} placeholder="ggml-small.en.bin" />
+    <span>Model file name (empty = choose automatically)</span>
+    <input type="text" bind:value={model} placeholder="ggml-base.en.bin" />
   </label>
   <label class="field">
     <span>Processor threads (0 = automatic)</span>

@@ -14,6 +14,7 @@
   import { Follower } from "$lib/follow";
   import type { FollowState } from "$lib/follow";
   import { wordOffsets, offsetOfWord, wordAtOffset } from "$lib/voicepos";
+  import { enableAutoscroll } from "$lib/autoscroll";
 
   type Run = {
     t: string;
@@ -768,6 +769,21 @@
     ];
 
     viewport.addEventListener("wheel", onWheel, { passive: true });
+    // Middle-click scrolling over the notes. Voice follow carries on from
+    // wherever the notes are left.
+    const stopAutoscroll = enableAutoscroll({
+      pick: (target) =>
+        target instanceof Node && viewport.contains(target)
+          ? (dy) => {
+              voiceTarget = null;
+              pending = 0;
+              setPos(pos + dy);
+            }
+          : null,
+      onEnd: () => reanchor(pos),
+      // This window never takes focus, so losing it means nothing here.
+      stopOnBlur: false,
+    });
     window.addEventListener("resize", onResize);
     window.addEventListener("resize", onStripResize);
     const resizeObserver = new ResizeObserver(() => {
@@ -791,6 +807,7 @@
         unlisten.then((fn) => fn());
       }
       viewport.removeEventListener("wheel", onWheel);
+      stopAutoscroll();
       window.removeEventListener("resize", onResize);
       window.removeEventListener("resize", onStripResize);
       cancelAnimationFrame(frameId);

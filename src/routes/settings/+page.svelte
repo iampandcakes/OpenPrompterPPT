@@ -14,6 +14,7 @@
     DEFAULTS,
     FONT_CHOICES,
     MACHINE_KEYS,
+    MIN_STRIP_HEIGHT,
     fontStack,
     isGlobal,
     loadSettings,
@@ -25,6 +26,7 @@
   } from "$lib/settings";
   import type { Settings } from "$lib/settings";
   import { loadFolderFonts } from "$lib/fonts";
+  import { enableAutoscroll, scrollableAncestor } from "$lib/autoscroll";
 
   let settings: Settings = { ...DEFAULTS };
   let loaded = false;
@@ -67,6 +69,29 @@
       ");"
     : "";
 
+  // Builds are shown or hidden with one list. Underneath it is still two
+  // settings (on/off, and when), so older presets keep working.
+  let buildsChoice = "auto";
+  $: buildsChoice = settings.showBuilds ? settings.buildsDisplay : "off";
+  function setBuilds(value: string) {
+    if (value === "off") {
+      settings.showBuilds = false;
+    } else {
+      settings.showBuilds = true;
+      settings.buildsDisplay = value as Settings["buildsDisplay"];
+    }
+  }
+
+  // The PowerPoint focus label and the large warning are chosen with one
+  // list too. Underneath it is still two settings, so older presets work.
+  let focusChoice = "off";
+  $: focusChoice =
+    settings.focusWarning !== "off" ? settings.focusWarning : settings.showFocusIndicator ? "small" : "off";
+  function setFocus(value: string) {
+    settings.showFocusIndicator = value !== "off";
+    settings.focusWarning = value === "top" || value === "bottom" ? value : "off";
+  }
+
   // Ticks and unticks one setting in the list of settings presets leave alone.
   function toggleGlobal(key: string) {
     settings.globalKeys = withScope(settings.globalKeys, [key], !isGlobal(settings.globalKeys, key));
@@ -77,17 +102,17 @@
   const SECTIONS = [
     { id: "presets", name: "Presets", words: "preset hotkey osc companion speaker save load" },
     { id: "text", name: "Text", words: "font size colour color opacity margin spacing background" },
-    { id: "mirroring", name: "Mirroring", words: "mirror flip reverse upside down" },
+    { id: "window", name: "Window", words: "on top focus warning clicker light connection status line hotkeys icon" },
+    { id: "topbar", name: "Top bar", words: "status clock time size colour builds slide info video bar position top bottom" },
     { id: "reading", name: "Reading line", words: "band highlight dim line" },
-    { id: "scrolling", name: "Scrolling", words: "speed nudge smooth scroll hold" },
-    { id: "clicker", name: "Clicker button", words: "clicker f24 key double press" },
     { id: "lookahead", name: "Look ahead", words: "next slide notes" },
     { id: "strip", name: "Web strip", words: "web page timer ontime url iframe margin offset" },
-    { id: "topbar", name: "Top bar", words: "status clock time size colour builds slide info video bar position top bottom" },
+    { id: "mirroring", name: "Mirror", words: "mirroring flip reverse upside down" },
+    { id: "clicker", name: "Clicker button", words: "clicker f24 key double press" },
+    { id: "scrolling", name: "Scrolling", words: "speed nudge smooth scroll hold" },
     { id: "keys", name: "Keyboard", words: "shortcuts hotkeys keybinds keys rebind clicker osc companion port import export" },
     { id: "voice", name: "Voice follow", words: "diagnostics log hint prompt noise whisper model helper offline speech recognition microphone mic input audio sound gain level meter volume listen speech voice follow auto scroll" },
     { id: "network", name: "Network", words: "two laptops host display pairing code address port remote cross computer wifi ethernet" },
-    { id: "window", name: "Window", words: "on top focus warning clicker light connection status line hotkeys icon" },
   ];
 
   let active = "presets";
@@ -225,7 +250,13 @@
       settings = mergeSettings(event.payload);
     });
     const unlistenNet = listen<string>("net-status", (event) => readNetStatus(event.payload));
+    // Middle-click scrolling: scrolls whatever list is under the mouse (such
+    // as the diagnostics log), or else the settings themselves.
+    const stopAutoscroll = enableAutoscroll({
+      pick: (target) => scrollableAncestor(target, content ?? null),
+    });
     return () => {
+      stopAutoscroll();
       unlisten.then((fn) => fn());
       unlistenNet.then((fn) => fn());
     };
@@ -376,191 +407,63 @@
     </label>
   </section>
 
-  <section class="sec" data-id="mirroring">
-    <h2>Mirroring</h2>
+  <section class="sec" data-id="window">
+    <h2>Window</h2>
     <label class="check">
-      <input type="checkbox" bind:checked={settings.mirrorX} />
-      <span>Flip left and right</span>
-    </label>
-    <label class="check">
-      <input type="checkbox" bind:checked={settings.mirrorY} />
-      <span>Flip top and bottom</span>
+      <input type="checkbox" bind:checked={settings.showConnectionLight} />
+      <span>Show the PowerPoint connection light</span>
     </label>
     <label class="check">
-      <input type="checkbox" bind:checked={settings.mirrorSettingsWindow} />
-      <span>Also flip this settings window the same way</span>
-    </label>
-    <p class="note">Turn on both to turn everything upside down.</p>
-    <div class="scope-row">
-      <span>Mirroring is</span>
-      <ScopeToggle keys={["mirrorX", "mirrorY"]} bind:globalKeys={settings.globalKeys} />
-    </div>
-  </section>
-
-  <section class="sec" data-id="reading">
-    <h2>Reading line</h2>
-    <label class="check">
-      <input type="checkbox" bind:checked={settings.bandEnabled} />
-      <span>Show a highlight band behind one line</span>
-    </label>
-    <label>
-      <span>Band position <em>{settings.bandPosition}% from the top</em></span>
-      <input type="range" min="0" max="90" step="1" bind:value={settings.bandPosition} />
-    </label>
-    <label>
-      <span>Band width <em>{settings.bandWidth}% of the window</em></span>
-      <input type="range" min="10" max="100" step="1" bind:value={settings.bandWidth} />
-    </label>
-    <label>
-      <span>Band colour</span>
-      <input type="color" bind:value={settings.bandColor} />
-    </label>
-    <label>
-      <span>Band strength <em>{settings.bandOpacity}%</em></span>
-      <input type="range" min="0" max="100" step="1" bind:value={settings.bandOpacity} />
-    </label>
-    <label>
-      <span>Band height scale <em>{settings.bandHeightScale.toFixed(2)}x</em></span>
-      <input type="range" min="0.8" max="3.0" step="0.05" bind:value={settings.bandHeightScale} />
+      <input type="checkbox" bind:checked={settings.showPresetName} />
+      <span>Show the loaded preset's name under the Settings link</span>
+      <ScopeToggle keys={["showPresetName"]} bind:globalKeys={settings.globalKeys} />
     </label>
     <label class="check">
-      <input type="checkbox" bind:checked={settings.dimOutside} />
-      <span>Dim the text above and below the line</span>
+      <input type="checkbox" bind:checked={settings.keepOnTop} />
+      <span>Keep the teleprompter window on top of other windows</span>
+      <ScopeToggle keys={["keepOnTop"]} bind:globalKeys={settings.globalKeys} />
     </label>
+    <p class="note">Ctrl+Alt+T switches this on and off.</p>
     <label>
-      <span>Dimming <em>{settings.dimAmount}%</em></span>
-      <input type="range" min="0" max="95" step="1" bind:value={settings.dimAmount} />
-    </label>
-  </section>
-
-  <section class="sec" data-id="scrolling">
-    <h2>Scrolling</h2>
-    <label>
-      <span>Starting speed <em>level {settings.defaultSpeed}</em></span>
-      <input type="range" min="1" max="30" step="1" bind:value={settings.defaultSpeed} />
-    </label>
-    <label>
-      <span>Nudge distance <em>{settings.nudge}px</em></span>
-      <input type="range" min="20" max="600" step="10" bind:value={settings.nudge} />
-    </label>
-    <label>
-      <span>Nudge smoothness <em>{settings.nudgeSmoothing}</em></span>
-      <input type="range" min="1" max="20" step="1" bind:value={settings.nudgeSmoothing} />
-    </label>
-    <p class="note">A lower smoothness number gives a softer, longer glide.</p>
-    <label>
-      <span>Held nudge repeat <em>every {settings.nudgeRepeatMs} ms</em></span>
-      <input type="range" min="60" max="400" step="10" bind:value={settings.nudgeRepeatMs} />
-    </label>
-    <p class="note">
-      Hold Ctrl+Alt+Up or Ctrl+Alt+Down to keep nudging. A lower number
-      repeats faster.</p>
-  </section>
-
-  <section class="sec" data-id="clicker">
-    <h2>Clicker button</h2>
-    <p class="note">
-      Use a spare button on your clicker for scrolling. In the clicker's own
-      software, set that button to press a key nothing else uses, such as
-      F24, then choose the same key here. One press scrolls down, two quick
-      presses scroll up, and three go back to the top.
-    </p>
-    <label class="check">
-      <input type="checkbox" bind:checked={settings.clickerEnabled} />
-      <span>Use a clicker button for scrolling</span>
-    </label>
-    <div class="keyrow">
-      <span>Key</span>
-      <HotkeyField bind:value={settings.clickerKey} />
-    </div>
-    <label>
-      <span>Double-press speed <em>{settings.clickerDoubleMs} ms</em></span>
-      <input type="range" min="150" max="600" step="10" bind:value={settings.clickerDoubleMs} />
-    </label>
-    <p class="note">
-      A longer time makes double presses easier, but one press waits that long
-      before it scrolls.
-    </p>
-    {#if hotkeyWarnings.length > 0}
-      <p class="error">
-        Some hotkeys could not be set: {hotkeyWarnings.join("; ")}
-      </p>
-    {/if}
-  </section>
-
-  <section class="sec" data-id="lookahead">
-    <h2>Look ahead</h2>
-    <label>
-      <span>Show the next slide's notes</span>
-      <select bind:value={settings.lookAheadMode}>
-        <option value="inline">After the current notes</option>
-        <option value="strip">In a strip at the bottom</option>
+      <span>PowerPoint focus warning</span>
+      <select value={focusChoice} on:change={(e) => setFocus(e.currentTarget.value)}>
         <option value="off">Off</option>
+        <option value="small">Small: a label in the top bar</option>
+        <option value="top">Large: over the top of the notes</option>
+        <option value="bottom">Large: over the bottom of the notes</option>
       </select>
     </label>
-    <label>
-      <span>Look-ahead strength <em>{settings.lookAheadOpacity}%</em></span>
-      <input type="range" min="10" max="100" step="1" bind:value={settings.lookAheadOpacity} />
-    </label>
-  </section>
-
-  <section class="sec" data-id="strip">
-    <h2>Web strip</h2>
     <p class="note">
-      Shows any web page, such as a timer, clock or cue display, in a strip
-      at the top or bottom, or as a background layer behind the text.
-    </p>
+      If PowerPoint is not in focus, your clicker will not change slides. The large warning only appears
+      while PowerPoint is not in focus, and the top bar label is shown with it.</p>
+    {#if focusChoice === "top" || focusChoice === "bottom"}
+      <label>
+        <span>Warning size <em>{settings.focusWarningScale}%</em></span>
+        <input type="range" min="40" max="300" step="5" bind:value={settings.focusWarningScale} />
+      </label>
+      <div class="keyrow">
+        <span>Warning colour</span>
+        <input type="color" bind:value={settings.focusWarningColor} />
+      </div>
+    {/if}
     <label class="check">
-      <input type="checkbox" bind:checked={settings.stripEnabled} />
-      <span>Show the web strip</span>
+      <input type="checkbox" bind:checked={settings.settingsOnTop} />
+      <span>Keep this settings window on top</span>
+      <ScopeToggle keys={["settingsOnTop"]} bind:globalKeys={settings.globalKeys} />
     </label>
-    <label>
-      <span>Web address</span>
-      <input
-        type="text"
-        placeholder="http://localhost:4001/timer"
-        bind:value={settings.stripUrl}
-      />
-    </label>
-    <p class="note">For example, the Ontime timer page: http://localhost:4001/timer</p>
-    <label>
-      <span>Position / Mode</span>
-      <select bind:value={settings.stripPosition}>
-        <option value="top">Top Strip</option>
-        <option value="bottom">Bottom Strip</option>
-        <option value="background">Background Layer (Behind Text)</option>
-      </select>
-    </label>
-    <label>
-      <span>Height <em>{settings.stripHeight === 0 ? "off" : settings.stripHeight + "px"}</em></span>
-      <input type="range" min="0" max="600" step="10" bind:value={settings.stripHeight} />
-    </label>
-    <label>
-      <span>Page scale / zoom <em>{settings.stripScale}%</em></span>
-      <input type="range" min="10" max="200" step="5" bind:value={settings.stripScale} />
-    </label>
-    <p class="note">Adjust the scale if the page gets cut off or clipped.</p>
-    <label>
-      <span>Left margin <em>{settings.stripMarginLeft}px</em></span>
-      <input type="range" min="0" max="950" step="5" bind:value={settings.stripMarginLeft} />
-    </label>
-    <label>
-      <span>Right margin <em>{settings.stripMarginRight}px</em></span>
-      <input type="range" min="0" max="950" step="5" bind:value={settings.stripMarginRight} />
-    </label>
-    <label>
-      <span>Horizontal offset <em>{settings.stripOffsetX}px</em></span>
-      <input type="range" min="-600" max="600" step="5" bind:value={settings.stripOffsetX} />
-    </label>
-    <p class="note">
-      Large margins squeeze the page, but it always keeps at least 20px of width.</p>
-    <p class="note">
-      The offset slides the page left (negative) or right (positive) inside
-      the strip, which is handy for cropping or lining up a timer.</p>
   </section>
 
   <section class="sec" data-id="topbar">
     <h2>Top bar</h2>
+    <label>
+      <span>Top bar position</span>
+      <select bind:value={settings.barPosition}>
+        <option value="top">At the top</option>
+        <option value="bottom">At the bottom</option>
+        <option value="off">Off</option>
+      </select>
+    </label>
+    <p class="note">The shortcut for showing or hiding the top bar is in the Keyboard section.</p>
     <label>
       <span>Whole top bar size <em>{settings.barScale}%</em></span>
       <input type="range" min="50" max="300" step="5" bind:value={settings.barScale} />
@@ -578,11 +481,13 @@
     </div>
 
     <h3>Builds</h3>
+    <p class="note">The animation clicks left on the slide.</p>
     <label>
-      <span>When to show builds</span>
-      <select bind:value={settings.buildsDisplay}>
+      <span>Show builds</span>
+      <select value={buildsChoice} on:change={(e) => setBuilds(e.currentTarget.value)}>
         <option value="auto">Only when the slide has builds</option>
         <option value="always">Always (Build 0 of 0 when there are none)</option>
+        <option value="off">Off</option>
       </select>
     </label>
     <label>
@@ -640,6 +545,189 @@
       <span>Colour</span>
       <OptionalColor bind:value={settings.clockColor} />
     </div>
+  </section>
+
+  <section class="sec" data-id="reading">
+    <h2>Reading line</h2>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.bandEnabled} />
+      <span>Show a highlight band behind one line</span>
+    </label>
+    <label>
+      <span>Band position <em>{settings.bandPosition}% from the top</em></span>
+      <input type="range" min="0" max="90" step="1" bind:value={settings.bandPosition} />
+    </label>
+    <label>
+      <span>Band width <em>{settings.bandWidth}% of the window</em></span>
+      <input type="range" min="10" max="100" step="1" bind:value={settings.bandWidth} />
+    </label>
+    <label>
+      <span>Band colour</span>
+      <input type="color" bind:value={settings.bandColor} />
+    </label>
+    <label>
+      <span>Band strength <em>{settings.bandOpacity}%</em></span>
+      <input type="range" min="0" max="100" step="1" bind:value={settings.bandOpacity} />
+    </label>
+    <label>
+      <span>Band height scale <em>{settings.bandHeightScale.toFixed(2)}x</em></span>
+      <input type="range" min="0.8" max="3.0" step="0.05" bind:value={settings.bandHeightScale} />
+    </label>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.dimOutside} />
+      <span>Dim the text above and below the line</span>
+    </label>
+    <label>
+      <span>Dimming <em>{settings.dimAmount}%</em></span>
+      <input type="range" min="0" max="95" step="1" bind:value={settings.dimAmount} />
+    </label>
+  </section>
+
+  <section class="sec" data-id="lookahead">
+    <h2>Look ahead</h2>
+    <label>
+      <span>Show the next slide's notes</span>
+      <select bind:value={settings.lookAheadMode}>
+        <option value="inline">After the current notes</option>
+        <option value="strip">In a strip at the bottom</option>
+        <option value="off">Off</option>
+      </select>
+    </label>
+    <label>
+      <span>Look-ahead strength <em>{settings.lookAheadOpacity}%</em></span>
+      <input type="range" min="10" max="100" step="1" bind:value={settings.lookAheadOpacity} />
+    </label>
+  </section>
+
+  <section class="sec" data-id="strip">
+    <h2>Web strip</h2>
+    <p class="note">
+      Shows any web page, such as a timer, clock or cue display, in a strip
+      at the top or bottom, or as a background layer behind the text.
+    </p>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.stripEnabled} />
+      <span>Show the web strip</span>
+    </label>
+    <label>
+      <span>Web address</span>
+      <input
+        type="text"
+        placeholder="http://localhost:4001/timer"
+        bind:value={settings.stripUrl}
+      />
+    </label>
+    <p class="note">For example, the Ontime timer page: http://localhost:4001/timer</p>
+    <label>
+      <span>Position / Mode</span>
+      <select bind:value={settings.stripPosition}>
+        <option value="top">Top Strip</option>
+        <option value="bottom">Bottom Strip</option>
+        <option value="background">Background Layer (Behind Text)</option>
+      </select>
+    </label>
+    <label>
+      <span>Height <em>{settings.stripHeight}px</em></span>
+      <input type="range" min={MIN_STRIP_HEIGHT} max="600" step="10" bind:value={settings.stripHeight} />
+    </label>
+    <label>
+      <span>Page scale / zoom <em>{settings.stripScale}%</em></span>
+      <input type="range" min="10" max="200" step="5" bind:value={settings.stripScale} />
+    </label>
+    <p class="note">Adjust the scale if the page gets cut off or clipped.</p>
+    <label>
+      <span>Left margin <em>{settings.stripMarginLeft}px</em></span>
+      <input type="range" min="0" max="950" step="5" bind:value={settings.stripMarginLeft} />
+    </label>
+    <label>
+      <span>Right margin <em>{settings.stripMarginRight}px</em></span>
+      <input type="range" min="0" max="950" step="5" bind:value={settings.stripMarginRight} />
+    </label>
+    <label>
+      <span>Horizontal offset <em>{settings.stripOffsetX}px</em></span>
+      <input type="range" min="-600" max="600" step="5" bind:value={settings.stripOffsetX} />
+    </label>
+    <p class="note">
+      Large margins squeeze the page, but it always keeps at least 20px of width.</p>
+    <p class="note">
+      The offset slides the page left (negative) or right (positive) inside
+      the strip, which is handy for cropping or lining up a timer.</p>
+  </section>
+
+  <section class="sec" data-id="mirroring">
+    <h2>Mirror</h2>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.mirrorX} />
+      <span>Flip left and right</span>
+    </label>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.mirrorY} />
+      <span>Flip top and bottom</span>
+    </label>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.mirrorSettingsWindow} />
+      <span>Also flip this settings window the same way</span>
+    </label>
+    <p class="note">Turn on both to turn everything upside down.</p>
+    <div class="scope-row">
+      <span>Mirroring is</span>
+      <ScopeToggle keys={["mirrorX", "mirrorY"]} bind:globalKeys={settings.globalKeys} />
+    </div>
+  </section>
+
+  <section class="sec" data-id="clicker">
+    <h2>Clicker button</h2>
+    <p class="note">
+      Use a spare button on your clicker for scrolling. In the clicker's own
+      software, set that button to press a key nothing else uses, such as
+      F24, then choose the same key here. One press scrolls down, two quick
+      presses scroll up, and three go back to the top.
+    </p>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.clickerEnabled} />
+      <span>Use a clicker button for scrolling</span>
+    </label>
+    <div class="keyrow">
+      <span>Key</span>
+      <HotkeyField bind:value={settings.clickerKey} />
+    </div>
+    <label>
+      <span>Double-press speed <em>{settings.clickerDoubleMs} ms</em></span>
+      <input type="range" min="150" max="600" step="10" bind:value={settings.clickerDoubleMs} />
+    </label>
+    <p class="note">
+      A longer time makes double presses easier, but one press waits that long
+      before it scrolls.
+    </p>
+    {#if hotkeyWarnings.length > 0}
+      <p class="error">
+        Some hotkeys could not be set: {hotkeyWarnings.join("; ")}
+      </p>
+    {/if}
+  </section>
+
+  <section class="sec" data-id="scrolling">
+    <h2>Scrolling</h2>
+    <label>
+      <span>Starting speed <em>level {settings.defaultSpeed}</em></span>
+      <input type="range" min="1" max="30" step="1" bind:value={settings.defaultSpeed} />
+    </label>
+    <label>
+      <span>Nudge distance <em>{settings.nudge}px</em></span>
+      <input type="range" min="20" max="600" step="10" bind:value={settings.nudge} />
+    </label>
+    <label>
+      <span>Nudge smoothness <em>{settings.nudgeSmoothing}</em></span>
+      <input type="range" min="1" max="20" step="1" bind:value={settings.nudgeSmoothing} />
+    </label>
+    <p class="note">A lower smoothness number gives a softer, longer glide.</p>
+    <label>
+      <span>Held nudge repeat <em>every {settings.nudgeRepeatMs} ms</em></span>
+      <input type="range" min="60" max="400" step="10" bind:value={settings.nudgeRepeatMs} />
+    </label>
+    <p class="note">
+      Hold Ctrl+Alt+Up or Ctrl+Alt+Down to keep nudging. A lower number
+      repeats faster.</p>
   </section>
 
   <section class="sec" data-id="keys">
@@ -762,65 +850,6 @@
       (next, previous, go to) are sent to the host. Network settings stay with this laptop, so
       presets never change them.
     </p>
-  </section>
-
-  <section class="sec" data-id="window">
-    <h2>Window</h2>
-    <label>
-      <span>Top bar position</span>
-      <select bind:value={settings.barPosition}>
-        <option value="top">At the top</option>
-        <option value="bottom">At the bottom</option>
-        <option value="off">Off</option>
-      </select>
-    </label>
-    <p class="note">The shortcut for showing or hiding the top bar is in the Keyboard section.</p>
-    <label class="check">
-      <input type="checkbox" bind:checked={settings.showBuilds} />
-      <span>Show builds left (animation clicks on the slide)</span>
-    </label>
-    <label class="check">
-      <input type="checkbox" bind:checked={settings.showConnectionLight} />
-      <span>Show the PowerPoint connection light</span>
-    </label>
-    <label class="check">
-      <input type="checkbox" bind:checked={settings.showPresetName} />
-      <span>Show the loaded preset's name under the Settings link</span>
-      <ScopeToggle keys={["showPresetName"]} bind:globalKeys={settings.globalKeys} />
-    </label>
-    <label class="check">
-      <input type="checkbox" bind:checked={settings.keepOnTop} />
-      <span>Keep the teleprompter window on top of other windows</span>
-      <ScopeToggle keys={["keepOnTop"]} bind:globalKeys={settings.globalKeys} />
-    </label>
-    <p class="note">Ctrl+Alt+T switches this on and off.</p>
-    <label class="check">
-      <input type="checkbox" bind:checked={settings.showFocusIndicator} />
-      <span>Show whether PowerPoint is the window in focus</span>
-    </label>
-    <p class="note">
-      If PowerPoint is not in focus, your clicker will not change slides.</p>
-    <label>
-      <span>Large "PowerPoint not in focus" warning</span>
-      <select bind:value={settings.focusWarning}>
-        <option value="off">Off</option>
-        <option value="bottom">Over the bottom of the notes</option>
-        <option value="top">Over the top of the notes</option>
-      </select>
-    </label>
-    <label>
-      <span>Warning size <em>{settings.focusWarningScale}%</em></span>
-      <input type="range" min="40" max="300" step="5" bind:value={settings.focusWarningScale} />
-    </label>
-    <div class="keyrow">
-      <span>Warning colour</span>
-      <input type="color" bind:value={settings.focusWarningColor} />
-    </div>
-    <label class="check">
-      <input type="checkbox" bind:checked={settings.settingsOnTop} />
-      <span>Keep this settings window on top</span>
-      <ScopeToggle keys={["settingsOnTop"]} bind:globalKeys={settings.globalKeys} />
-    </label>
   </section>
 
 </main>

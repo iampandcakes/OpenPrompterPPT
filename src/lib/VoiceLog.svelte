@@ -172,11 +172,15 @@
     return lines.join("\n");
   }
 
+  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+  let copyWorked = false;
+
   async function copy() {
     const text = report();
+    copyWorked = true;
     try {
       await navigator.clipboard.writeText(text);
-      copied = "Copied " + entries.length + " lines. Paste them into a message.";
+      copied = "Text copied to clipboard. Paste it into a message.";
     } catch {
       // Older web views: use a temporary text box.
       const box = document.createElement("textarea");
@@ -185,13 +189,15 @@
       box.select();
       try {
         document.execCommand("copy");
-        copied = "Copied " + entries.length + " lines. Paste them into a message.";
+        copied = "Text copied to clipboard. Paste it into a message.";
       } catch {
+        copyWorked = false;
         copied = "Could not copy. Select the text in the list and copy it by hand.";
       }
       box.remove();
     }
-    setTimeout(() => (copied = ""), 4000);
+    if (copiedTimer) clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => (copied = ""), 4000);
   }
 
   function clear() {
@@ -202,8 +208,8 @@
 
 <div class="log">
   <p class="note">
-    Every reading the speech recogniser gives, with how the room sounded and what the matcher decided and
-    why. After a test, press <b>Copy log</b> and paste it into a message so the problem can be seen.
+    What the speech recogniser heard, how loud the room was, and how the notes moved. After a test, press
+    <b>Copy log</b> and paste it into a message.
   </p>
 
   <div class="detector" aria-live="off">
@@ -219,9 +225,11 @@
   </div>
 
   <div class="row">
-    <button type="button" on:click={copy}>Copy log</button>
+    <button type="button" class:done={copied && copyWorked} on:click={copy}>
+      {copied && copyWorked ? "Copied ✓" : "Copy log"}
+    </button>
     <button type="button" on:click={clear}>Clear</button>
-    <span class="copied">{copied}</span>
+    <span class="copied" class:failed={!copyWorked} role="status">{copied}</span>
   </div>
   <p class="summary">{summary}</p>
 
@@ -286,6 +294,14 @@
     background: #3a3a3c;
   }
   .copied {
+    color: #8fe3a8;
+  }
+  .copied.failed {
+    color: #ffb199;
+  }
+  button.done {
+    background: #14391f;
+    border-color: #3aa564;
     color: #8fe3a8;
   }
   .summary {

@@ -212,8 +212,8 @@
 
 <div class="mic">
   <p class="note">
-    The microphone (or line input) that voice follow will listen to. This is chosen for this laptop,
-    so presets never change it.
+    The microphone or line input that voice follow listens to. It belongs to this laptop, so presets
+    never change it.
   </p>
 
   <label>

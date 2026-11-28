@@ -108,7 +108,7 @@ export type Settings = {
   stripEnabled: boolean; // turns the strip on or off without losing its address
   stripUrl: string;
   stripPosition: "top" | "bottom" | "background";
-  stripHeight: number; // pixels; 0 hides the strip
+  stripHeight: number; // pixels (at least MIN_STRIP_HEIGHT)
   stripScale: number; // zoom scale percentage for the iframe content (10% to 200%)
   stripMarginLeft: number; // pixels of space left of the page
   stripMarginRight: number; // pixels of space right of the page
@@ -355,6 +355,9 @@ export const FONT_CHOICES: string[] = [
   "Consolas",
 ];
 
+// The smallest web strip height the slider allows.
+export const MIN_STRIP_HEIGHT = 20;
+
 export function mergeSettings(saved: unknown): Settings {
   const merged: Settings = { ...DEFAULTS };
   if (saved && typeof saved === "object") {
@@ -384,6 +387,13 @@ export function mergeSettings(saved: unknown): Settings {
       merged.keybinds = keys;
     }
     delete (merged as Record<string, unknown>).slideHotkeys;
+
+    // A web strip height of 0 used to be a second way to hide the strip.
+    // Now only the "Show the web strip" switch does that.
+    if (typeof merged.stripHeight === "number" && merged.stripHeight < MIN_STRIP_HEIGHT) {
+      if (merged.stripHeight <= 0) merged.stripEnabled = false;
+      merged.stripHeight = merged.stripHeight <= 0 ? DEFAULTS.stripHeight : MIN_STRIP_HEIGHT;
+    }
   }
   return merged;
 }
