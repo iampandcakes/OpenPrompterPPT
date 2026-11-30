@@ -110,9 +110,9 @@
     { id: "mirroring", name: "Mirror", words: "mirroring flip reverse upside down" },
     { id: "clicker", name: "Clicker button", words: "clicker f24 key double press" },
     { id: "scrolling", name: "Scrolling", words: "speed nudge smooth scroll hold" },
-    { id: "keys", name: "Keyboard", words: "shortcuts hotkeys keybinds keys rebind clicker osc companion port import export" },
+    { id: "keys", name: "Keyboard", words: "shortcuts hotkeys keybinds keys rebind clicker import export" },
     { id: "voice", name: "Voice follow", words: "diagnostics log hint prompt noise whisper model helper offline speech recognition microphone mic input audio sound gain level meter volume listen speech voice follow auto scroll" },
-    { id: "network", name: "Network", words: "two laptops host display pairing code address port remote cross computer wifi ethernet" },
+    { id: "network", name: "Network", words: "two laptops host display pairing code address port remote cross computer wifi ethernet osc companion bitfocus udp" },
   ];
 
   let active = "presets";
@@ -748,10 +748,7 @@
     {#if settings.hotkeysEnabled}
       <KeybindList bind:keybinds={settings.keybinds} clickerKey={settings.clickerEnabled ? settings.clickerKey : ""} />
     {/if}
-    <label>
-      <span>OSC port for Companion (restart the app after changing)</span>
-      <input type="number" min="1024" max="65535" bind:value={settings.oscPort} />
-    </label>
+    <p class="note">The OSC port for Companion is in the Network section.</p>
   </section>
 
   <section class="sec" data-id="voice">
@@ -849,6 +846,16 @@
       The display's own hotkeys, Companion buttons and scrolling work as normal. Slide commands
       (next, previous, go to) are sent to the host. Network settings stay with this laptop, so
       presets never change them.
+    </p>
+
+    <h3 class="sub">Companion (OSC)</h3>
+    <label>
+      <span>OSC port for Companion (restart the app after changing)</span>
+      <input type="number" min="1024" max="65535" bind:value={settings.oscPort} />
+    </label>
+    <p class="note">
+      Bitfocus Companion and other OSC senders control the prompter by sending messages such as
+      /prompter/toggle to this laptop on this port, from this computer or another one on the network.
     </p>
   </section>
 

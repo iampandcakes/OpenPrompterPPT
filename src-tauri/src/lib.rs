@@ -2,13 +2,14 @@
 // Rust warns about. This switches that warning off.
 #![allow(non_snake_case)]
 
-mod audio;
+pub mod audio;
 mod network;
 mod secure;
 mod installer;
-mod voice;
+pub mod voice;
+pub mod replay;
 
-use std::net::UdpSocket;
+use std::net::{SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -1308,6 +1309,15 @@ fn start_hotkeys(app: &AppHandle) {
 //   /prompter/preset 3      the same, with the 3 sent as an argument
 //                           (a 3 typed into the path after a space works too)
 //   anything you type in a preset's OSC address box loads that preset
+//   /prompter/subscribe     send status back to whoever sent this (the
+//                           Companion module sends it every few seconds).
+//                           An optional number argument is the port to
+//                           reply to; otherwise the sender's own port.
+//   /prompter/unsubscribe   stop sending status to the sender
+//
+// Status goes back as /opppt/status with one argument: a JSON text with
+// playing, speed, slide, total, voice and so on. It is sent when something
+// changes, and in reply to each /prompter/subscribe.
 //
 // For the action commands, a number argument of 0 is treated as a
 // button release and ignored, because some controllers send 1 when a
@@ -1347,7 +1357,128 @@ fn preset_number_from_osc(rest: &str, value: Option<f64>) -> Option<i64> {
     digits.parse::<i64>().ok()
 }
 
-fn handle_osc_message(app: &AppHandle, message: &OscMessage) {
+// ---- Status sent back to remote controllers (Companion) ----
+
+// The socket OSC arrives on, kept so that replies come from the same port.
+static OSC_SOCKET: Mutex<Option<UdpSocket>> = Mutex::new(None);
+// The latest status from the page, as JSON text.
+static REMOTE_STATUS: Mutex<String> = Mutex::new(String::new());
+// Who asked for status, and when they last asked. They are dropped if they
+// stop asking, so a closed Companion is not sent to forever.
+static SUBSCRIBERS: Mutex<Vec<(SocketAddr, Instant)>> = Mutex::new(Vec::new());
+const SUBSCRIBER_TIMEOUT: Duration = Duration::from_secs(15);
+
+// The page's status, with the things only this side knows added in.
+fn full_remote_status(app: &AppHandle) -> String {
+    let raw = REMOTE_STATUS.lock().map(|s| s.clone()).unwrap_or_default();
+    let mut status: serde_json::Value =
+        serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({}));
+    if let Some(object) = status.as_object_mut() {
+        let fullscreen = app
+            .get_webview_window("main")
+            .and_then(|w| w.is_fullscreen().ok())
+            .unwrap_or(false);
+        object.insert("fullscreen".into(), serde_json::json!(fullscreen));
+        object.insert("onTop".into(), serde_json::json!(ON_TOP.load(Ordering::SeqCst)));
+        object.insert(
+            "settingsOpen".into(),
+            serde_json::json!(app.get_webview_window("settings").is_some()),
+        );
+        let role = if network::is_display() { "display" } else { "host" };
+        object.insert("role".into(), serde_json::json!(role));
+        object.insert(
+            "version".into(),
+            serde_json::json!(app.package_info().version.to_string()),
+        );
+    }
+    status.to_string()
+}
+
+fn send_status_to(socket: &UdpSocket, target: SocketAddr, status: &str) {
+    let packet = OscPacket::Message(OscMessage {
+        addr: "/opppt/status".to_string(),
+        args: vec![OscType::String(status.to_string())],
+    });
+    if let Ok(bytes) = rosc::encoder::encode(&packet) {
+        let _ = socket.send_to(&bytes, target);
+    }
+}
+
+// Sends the status to everyone who has asked for it recently.
+fn broadcast_remote_status(app: &AppHandle) {
+    let targets: Vec<SocketAddr> = match SUBSCRIBERS.lock() {
+        Ok(mut list) => {
+            list.retain(|(_, seen)| seen.elapsed() < SUBSCRIBER_TIMEOUT);
+            list.iter().map(|(addr, _)| *addr).collect()
+        }
+        Err(_) => return,
+    };
+    if targets.is_empty() {
+        return;
+    }
+    let status = full_remote_status(app);
+    if let Ok(socket) = OSC_SOCKET.lock() {
+        if let Some(socket) = socket.as_ref() {
+            for target in targets {
+                send_status_to(socket, target, &status);
+            }
+        }
+    }
+}
+
+// Reports the status a little later, for changes the page cannot see
+// (full screen, the settings window) that take a moment to happen.
+fn broadcast_remote_status_soon(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        broadcast_remote_status(&app);
+    });
+}
+
+// The page calls this whenever its status changes.
+#[tauri::command]
+fn set_remote_status(app: AppHandle, status: String) {
+    if let Ok(mut current) = REMOTE_STATUS.lock() {
+        if *current == status {
+            return;
+        }
+        *current = status;
+    }
+    broadcast_remote_status(&app);
+}
+
+// Where to reply: the sender, or another port on the sender's computer.
+fn reply_target(sender: SocketAddr, reply_port: Option<f64>) -> SocketAddr {
+    let mut target = sender;
+    if let Some(port) = reply_port.filter(|p| *p >= 1.0 && *p <= 65535.0) {
+        target.set_port(port as u16);
+    }
+    target
+}
+
+fn subscribe_remote(app: &AppHandle, sender: SocketAddr, reply_port: Option<f64>) {
+    let target = reply_target(sender, reply_port);
+    if let Ok(mut list) = SUBSCRIBERS.lock() {
+        list.retain(|(addr, seen)| *addr != target && seen.elapsed() < SUBSCRIBER_TIMEOUT);
+        list.push((target, Instant::now()));
+    }
+    let status = full_remote_status(app);
+    if let Ok(socket) = OSC_SOCKET.lock() {
+        if let Some(socket) = socket.as_ref() {
+            send_status_to(socket, target, &status);
+        }
+    }
+}
+
+fn unsubscribe_remote(sender: SocketAddr, reply_port: Option<f64>) {
+    let target = reply_target(sender, reply_port);
+    if let Ok(mut list) = SUBSCRIBERS.lock() {
+        list.retain(|(addr, _)| *addr != target);
+    }
+}
+
+fn handle_osc_message(app: &AppHandle, message: &OscMessage, sender: SocketAddr) {
     // A preset can have an OSC address of its own. A 0 means a button release.
     if first_number(&message.args) != Some(0.0) && apply_preset_by_osc(app, &message.addr) {
         return;
@@ -1362,6 +1493,15 @@ fn handle_osc_message(app: &AppHandle, message: &OscMessage) {
         }
     };
     let value = first_number(&message.args);
+
+    if name == "subscribe" {
+        subscribe_remote(app, sender, value);
+        return;
+    }
+    if name == "unsubscribe" {
+        unsubscribe_remote(sender, value);
+        return;
+    }
 
     // Loading a preset: /prompter/preset/3, /prompter/preset 3 and
     // /prompter/preset with a 3 as the argument all mean preset number 3.
@@ -1384,6 +1524,10 @@ fn handle_osc_message(app: &AppHandle, message: &OscMessage) {
                 "previous" => send_control(app, "slide:previous"),
                 "text/bigger" => send_control(app, "text:bigger"),
                 "text/smaller" => send_control(app, "text:smaller"),
+                "settings" => {
+                    send_control(app, name);
+                    broadcast_remote_status_soon(app);
+                }
                 _ => send_control(app, name),
             }
         }
@@ -1392,21 +1536,27 @@ fn handle_osc_message(app: &AppHandle, message: &OscMessage) {
                 send_control(app, &format!("slide:goto:{}", v.round() as i32));
             }
         }
-        "ontop" => match value {
-            Some(v) if v >= 0.5 => send_control(app, "ontop:on"),
-            Some(_) => send_control(app, "ontop:off"),
-            None => send_control(app, "ontop"),
-        },
+        "ontop" => {
+            match value {
+                Some(v) if v >= 0.5 => send_control(app, "ontop:on"),
+                Some(_) => send_control(app, "ontop:off"),
+                None => send_control(app, "ontop"),
+            }
+            broadcast_remote_status_soon(app);
+        }
         "text/size" => {
             if let Some(v) = value {
                 send_control(app, &format!("text:size:{}", v.round() as i64));
             }
         }
-        "fullscreen" => match value {
-            Some(v) if v >= 0.5 => send_control(app, "fullscreen:on"),
-            Some(_) => send_control(app, "fullscreen:off"),
-            None => send_control(app, "fullscreen"),
-        },
+        "fullscreen" => {
+            match value {
+                Some(v) if v >= 0.5 => send_control(app, "fullscreen:on"),
+                Some(_) => send_control(app, "fullscreen:off"),
+                None => send_control(app, "fullscreen"),
+            }
+            broadcast_remote_status_soon(app);
+        }
         "voice" => match value {
             Some(v) if v >= 0.5 => send_control(app, "voice:on"),
             Some(_) => send_control(app, "voice:off"),
@@ -1422,12 +1572,12 @@ fn handle_osc_message(app: &AppHandle, message: &OscMessage) {
 }
 
 // A packet is either one message or a bundle of them.
-fn handle_osc_packet(app: &AppHandle, packet: &OscPacket) {
+fn handle_osc_packet(app: &AppHandle, packet: &OscPacket, sender: SocketAddr) {
     match packet {
-        OscPacket::Message(message) => handle_osc_message(app, message),
+        OscPacket::Message(message) => handle_osc_message(app, message, sender),
         OscPacket::Bundle(bundle) => {
             for inner in &bundle.content {
-                handle_osc_packet(app, inner);
+                handle_osc_packet(app, inner, sender);
             }
         }
     }
@@ -1450,18 +1600,23 @@ fn start_osc(app: AppHandle) {
             }
         };
         eprintln!("osc: listening on port {osc_port}");
+        if let Ok(copy) = socket.try_clone() {
+            if let Ok(mut slot) = OSC_SOCKET.lock() {
+                *slot = Some(copy);
+            }
+        }
 
         let mut buffer = [0u8; 2048];
         loop {
-            let size = match socket.recv_from(&mut buffer) {
-                Ok((size, _sender)) => size,
+            let (size, sender) = match socket.recv_from(&mut buffer) {
+                Ok(received) => received,
                 Err(_) => {
                     std::thread::sleep(Duration::from_millis(100));
                     continue;
                 }
             };
             if let Ok((_rest, packet)) = rosc::decoder::decode_udp(&buffer[..size]) {
-                handle_osc_packet(&app, &packet);
+                handle_osc_packet(&app, &packet, sender);
             }
         }
     });
@@ -1814,6 +1969,68 @@ fn set_voice_hint(text: String) {
     voice::set_hint(&text);
 }
 
+// ---- Recording a session to replay and tune with later (voice.rs, replay.rs) ----
+
+// Where recordings go: a "recordings" folder beside the "whisper" folder.
+fn recordings_folder(app: &AppHandle) -> PathBuf {
+    config_folder(app)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("recordings")
+}
+
+// Starts recording what voice follow hears. `name` is the folder name (the
+// page makes it from the local date and time). `info` is saved with it.
+#[tauri::command]
+fn start_voice_recording(app: AppHandle, name: String, info: serde_json::Value) -> Result<String, String> {
+    let config = voice_config(&app);
+    let files = voice::find_files(&config.folder, &config.model);
+    let mut details = serde_json::json!({
+        "app": app.package_info().version.to_string(),
+        "model": files.model.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()),
+        "threads": config.threads,
+        "language": config.language,
+        "autoGain": config.auto_gain,
+        "gainDb": config.gain_db,
+    });
+    if let (Some(details), serde_json::Value::Object(extra)) = (details.as_object_mut(), info) {
+        for (key, value) in extra {
+            details.insert(key, value);
+        }
+    }
+    let folder = voice::start_recording(&recordings_folder(&app), &name, details)?;
+    let _ = app.emit("voice-recording", voice::recording_json().to_string());
+    Ok(folder.display().to_string())
+}
+
+#[tauri::command]
+fn stop_voice_recording(app: AppHandle) -> Option<String> {
+    let folder = voice::stop_recording();
+    let _ = app.emit("voice-recording", voice::recording_json().to_string());
+    folder.map(|f| f.display().to_string())
+}
+
+#[tauri::command]
+fn get_voice_recording() -> serde_json::Value {
+    voice::recording_json()
+}
+
+// Something the page did (a new slide, a nudge, what the matcher decided),
+// added to the recording with the time. Does nothing when not recording.
+#[tauri::command]
+fn voice_record_event(event: serde_json::Value) {
+    voice::record_event(event);
+}
+
+#[tauri::command]
+fn open_recordings_folder(app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let folder = recordings_folder(&app);
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    app.opener()
+        .open_path(folder.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
 // ---- Automatic set-up of the speech helper and model (installer.rs) ----
 
 // What the settings window needs to offer the choices.
@@ -1904,8 +2121,14 @@ pub fn run() {
             get_voice_install_options,
             start_voice_install,
             cancel_voice_install,
+            start_voice_recording,
+            stop_voice_recording,
+            get_voice_recording,
+            voice_record_event,
+            open_recordings_folder,
             export_json,
-            import_json
+            import_json,
+            set_remote_status
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -98,7 +98,17 @@ static HINT: Mutex<String> = Mutex::new(String::new());
 pub fn set_hint(text: &str) {
     let tidy = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let cut: String = tidy.chars().take(HINT_CHARS).collect();
-    *lock(&HINT) = cut;
+    *lock(&HINT) = cut.clone();
+    let changed = match lock(&RECORDING).as_mut() {
+        Some(r) if r.last_hint != cut => {
+            r.last_hint = cut.clone();
+            true
+        }
+        _ => false,
+    };
+    if changed {
+        record_event(serde_json::json!({ "kind": "hint", "text": cut }));
+    }
 }
 
 fn current_hint() -> String {
@@ -149,14 +159,252 @@ fn set_status(hooks: &Hooks, state: &str, detail: &str) {
 
 // Gives the pipeline some sound. audio.rs calls this on the audio thread.
 pub fn feed(samples: &[f32], rate: u32) {
+    {
+        let mut fed = lock(&FED);
+        *fed += samples.len() as f64 / rate.max(1) as f64;
+    }
     if let Some(sender) = lock(&FEED).as_ref() {
         let _ = sender.send((samples.to_vec(), rate));
     }
+    if let Some(recording) = lock(&RECORDING).as_ref() {
+        let _ = recording.audio.send((samples.to_vec(), rate));
+    }
+}
+
+// ---------------------------------------------------------------------
+// Recording a session, to replay and tune with later (see replay.rs)
+// ---------------------------------------------------------------------
+//
+// A recording is a folder holding:
+//   audio.wav     what Whisper hears: 16 kHz, one channel, after the gain.
+//   events.jsonl  one line per thing that happened, each with "t", the
+//                 time in seconds into audio.wav: the slides and their notes,
+//                 every reading and what the matcher made of it, the
+//                 operator's nudges, pauses, and the hints sent to Whisper.
+//
+// Times come from counting the sound itself, not the clock, so they line up
+// with audio.wav exactly, even while Whisper is busy and sound is queuing.
+
+// Seconds of sound given to feed() since the app started.
+static FED: Mutex<f64> = Mutex::new(0.0);
+static RECORDING: Mutex<Option<Recording>> = Mutex::new(None);
+// Stop by itself after this long (about 330 MB of sound).
+pub const MAX_RECORDING_SECONDS: f64 = 3.0 * 3600.0;
+
+struct Recording {
+    folder: PathBuf,
+    base: f64, // FED when the recording started
+    audio: Sender<(Vec<f32>, u32)>,
+    events: std::io::BufWriter<std::fs::File>,
+    last_hint: String,
+    written: Arc<Mutex<f64>>, // seconds of sound written so far
+}
+
+fn fed_seconds() -> f64 {
+    *lock(&FED)
+}
+
+// Writes 16 kHz 16-bit sound to a .wav file as it arrives. The sizes in the
+// header are filled in every few seconds, so even if the app is closed
+// suddenly the file plays up to about that point.
+pub struct WavWriter {
+    file: std::io::BufWriter<std::fs::File>,
+    samples: u64,
+    since_patch: u64,
+}
+
+impl WavWriter {
+    pub fn create(path: &Path) -> std::io::Result<WavWriter> {
+        let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
+        file.write_all(&wav_bytes(&[]))?;
+        Ok(WavWriter { file, samples: 0, since_patch: 0 })
+    }
+
+    pub fn write(&mut self, samples: &[f32]) -> std::io::Result<()> {
+        let mut bytes = Vec::with_capacity(samples.len() * 2);
+        for sample in samples {
+            bytes.extend_from_slice(&((sample.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes());
+        }
+        self.file.write_all(&bytes)?;
+        self.samples += samples.len() as u64;
+        self.since_patch += samples.len() as u64;
+        if self.since_patch >= 5 * WHISPER_RATE as u64 {
+            self.patch()?;
+        }
+        Ok(())
+    }
+
+    pub fn seconds(&self) -> f64 {
+        self.samples as f64 / WHISPER_RATE as f64
+    }
+
+    fn patch(&mut self) -> std::io::Result<()> {
+        use std::io::{Seek, SeekFrom};
+        self.since_patch = 0;
+        let data = (self.samples * 2).min(u32::MAX as u64 - 36) as u32;
+        self.file.flush()?;
+        let file = self.file.get_mut();
+        file.seek(SeekFrom::Start(4))?;
+        file.write_all(&(36 + data).to_le_bytes())?;
+        file.seek(SeekFrom::Start(40))?;
+        file.write_all(&data.to_le_bytes())?;
+        file.seek(SeekFrom::End(0))?;
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> std::io::Result<()> {
+        self.patch()?;
+        self.file.flush()
+    }
+}
+
+pub fn is_recording() -> bool {
+    lock(&RECORDING).is_some()
+}
+
+// What the settings window shows: whether it is recording, where, and for how long.
+pub fn recording_json() -> serde_json::Value {
+    match lock(&RECORDING).as_ref() {
+        Some(r) => serde_json::json!({
+            "on": true,
+            "folder": r.folder.display().to_string(),
+            "seconds": round1(*lock(&r.written) as f32),
+            "full": *lock(&r.written) >= MAX_RECORDING_SECONDS,
+        }),
+        None => serde_json::json!({ "on": false }),
+    }
+}
+
+// Starts recording into a new folder `name` inside `root`. `info` goes in
+// the first line of events.jsonl (the model, the settings, the app version).
+pub fn start_recording(root: &Path, name: &str, info: serde_json::Value) -> Result<PathBuf, String> {
+    let mut slot = lock(&RECORDING);
+    if let Some(r) = slot.as_ref() {
+        return Err(format!("Already recording into {}", r.folder.display()));
+    }
+    let state = serde_json::from_str::<serde_json::Value>(&status_json())
+        .ok()
+        .and_then(|v| v.get("state").and_then(|s| s.as_str()).map(|s| s.to_string()))
+        .unwrap_or_default();
+    if state != "listening" && state != "paused" {
+        return Err("Voice follow needs to be on and listening first. The recording is what voice follow hears.".to_string());
+    }
+    let safe: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '-' })
+        .take(60)
+        .collect();
+    let safe = if safe.trim().is_empty() { "session".to_string() } else { safe.trim().to_string() };
+    let mut folder = root.join(&safe);
+    let mut n = 2;
+    while folder.exists() {
+        folder = root.join(format!("{safe} ({n})"));
+        n += 1;
+    }
+    std::fs::create_dir_all(&folder).map_err(|e| format!("Could not make {}: {e}", folder.display()))?;
+    let mut wav = WavWriter::create(&folder.join("audio.wav")).map_err(|e| format!("Could not make audio.wav: {e}"))?;
+    let events_file = std::fs::File::create(folder.join("events.jsonl")).map_err(|e| format!("Could not make events.jsonl: {e}"))?;
+
+    let (sender, receiver) = channel::<(Vec<f32>, u32)>();
+    let written = Arc::new(Mutex::new(0.0f64));
+    let written_by_writer = written.clone();
+    thread::spawn(move || {
+        let mut resampler: Option<(u32, Resampler)> = None;
+        let mut out = Vec::new();
+        // Ends when the recording is stopped (the sender is dropped).
+        while let Ok((samples, rate)) = receiver.recv() {
+            if wav.seconds() >= MAX_RECORDING_SECONDS {
+                continue;
+            }
+            if resampler.as_ref().map(|(r, _)| *r) != Some(rate) {
+                resampler = Some((rate, Resampler::new(rate, WHISPER_RATE)));
+            }
+            if let Some((_, resampler)) = resampler.as_mut() {
+                out.clear();
+                resampler.process(&samples, &mut out);
+                if wav.write(&out).is_err() {
+                    break;
+                }
+                *lock(&written_by_writer) = wav.seconds();
+            }
+        }
+        let _ = wav.finish();
+    });
+
+    let mut recording = Recording {
+        folder: folder.clone(),
+        base: fed_seconds(),
+        audio: sender,
+        events: std::io::BufWriter::new(events_file),
+        last_hint: String::new(),
+        written,
+    };
+    let mut first = serde_json::json!({ "t": 0.0, "kind": "start", "format": 1 });
+    if let (Some(first), serde_json::Value::Object(extra)) = (first.as_object_mut(), info) {
+        for (key, value) in extra {
+            first.entry(key).or_insert(value);
+        }
+    }
+    write_event(&mut recording, first);
+    let hint = current_hint();
+    if !hint.is_empty() {
+        recording.last_hint = hint.clone();
+        let t = fed_seconds() - recording.base;
+        write_event(&mut recording, serde_json::json!({ "t": t, "kind": "hint", "text": hint }));
+    }
+    *slot = Some(recording);
+    Ok(folder)
+}
+
+// Stops recording. Returns the folder it went into.
+pub fn stop_recording() -> Option<PathBuf> {
+    let recording = lock(&RECORDING).take()?;
+    let Recording { folder, mut events, .. } = recording;
+    let _ = events.flush();
+    // Dropping the sound sender ends the writer thread, which finishes the file.
+    Some(folder)
+}
+
+fn write_event(recording: &mut Recording, value: serde_json::Value) {
+    let _ = writeln!(recording.events, "{value}");
+    let _ = recording.events.flush();
+}
+
+fn round3(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
+}
+
+// Adds a line to events.jsonl, stamped with the time into the recording.
+// `event` must be a JSON object; anything else is ignored.
+pub fn record_event(event: serde_json::Value) {
+    let now = fed_seconds();
+    if let Some(recording) = lock(&RECORDING).as_mut() {
+        if let serde_json::Value::Object(mut map) = event {
+            map.insert("t".to_string(), serde_json::json!(round3((now - recording.base).max(0.0))));
+            write_event(recording, serde_json::Value::Object(map));
+        }
+    }
+}
+
+// A reading: "end" is when the sound sent to Whisper ended, "t" is when the
+// answer came back (later, by however long Whisper took).
+fn record_reading(reading: &serde_json::Value, window_end: f64) {
+    let base = match lock(&RECORDING).as_ref() {
+        Some(r) => r.base,
+        None => return,
+    };
+    let mut event = reading.clone();
+    if let Some(map) = event.as_object_mut() {
+        map.insert("kind".to_string(), serde_json::json!("reading"));
+        map.insert("end".to_string(), serde_json::json!(round3((window_end - base).max(0.0))));
+    }
+    record_event(event);
 }
 
 // Stops the helper program, if we started it. Called when the app closes.
 pub fn shutdown() {
     GENERATION.fetch_add(1, Ordering::SeqCst);
+    stop_recording();
     kill_helper();
 }
 
@@ -351,6 +599,115 @@ pub fn decide(window: &[f32], limit_db: f32) -> Decision {
     Decision::Send
 }
 
+// ---------------------------------------------------------------------
+// The listener: everything between the sound arriving and asking Whisper.
+// The live loop and the replay tool (replay.rs) both use this, so a replay
+// makes exactly the same choices about what to send as the app does.
+// ---------------------------------------------------------------------
+
+pub struct Listener {
+    resampler: Option<(u32, Resampler)>,
+    window: Window,
+    floor: NoiseFloor,
+    scratch: Vec<f32>,
+    // Readings not sent since the last one that was, and why (for the log).
+    pub skipped_silent: u32,
+    pub skipped_stale: u32,
+    // How much sound has been taken in, in seconds.
+    pub taken_seconds: f64,
+}
+
+// What the listener makes of the sound so far, once a second.
+pub struct Check {
+    pub decision: Decision,
+    pub snapshot: Vec<f32>,
+    pub seen: Stats,
+    pub floor_db: f32,
+    pub threshold_db: f32,
+}
+
+impl Listener {
+    pub fn new() -> Listener {
+        Listener {
+            resampler: None,
+            window: Window::new(WINDOW_SECONDS),
+            floor: NoiseFloor::new(),
+            scratch: Vec::new(),
+            skipped_silent: 0,
+            skipped_stale: 0,
+            taken_seconds: 0.0,
+        }
+    }
+
+    pub fn take_in(&mut self, samples: &[f32], rate: u32) {
+        if self.resampler.as_ref().map(|(r, _)| *r) != Some(rate) {
+            self.resampler = Some((rate, Resampler::new(rate, WHISPER_RATE)));
+        }
+        self.taken_seconds += samples.len() as f64 / rate.max(1) as f64;
+        if let Some((_, resampler)) = self.resampler.as_mut() {
+            self.scratch.clear();
+            resampler.process(samples, &mut self.scratch);
+            for frame in self.scratch.chunks_exact(FRAME) {
+                self.floor.update(frame_db(frame));
+            }
+            self.window.push(&self.scratch);
+        }
+    }
+
+    // Paused: forget what was heard, so nothing old is sent on resuming.
+    pub fn clear(&mut self) {
+        self.window.clear();
+    }
+
+    pub fn check(&mut self) -> Check {
+        let snapshot = self.window.snapshot();
+        let threshold_db = self.floor.threshold_db();
+        let decision = decide(&snapshot, threshold_db);
+        let seen = stats(&snapshot, threshold_db);
+        match decision {
+            Decision::Silent => self.skipped_silent += 1,
+            Decision::Nothing => self.skipped_stale += 1,
+            _ => {}
+        }
+        Check { decision, snapshot, seen, floor_db: self.floor.db(), threshold_db }
+    }
+
+    // The detector's view, sent to the log once a second.
+    pub fn detector_json(check: &Check) -> String {
+        serde_json::json!({
+            "decision": check.decision.word(),
+            "floor": round1(check.floor_db),
+            "threshold": round1(check.threshold_db),
+            "window": round1(check.seen.window),
+            "speech": round1(check.seen.speech),
+            "newest": round1(check.seen.newest),
+        })
+        .to_string()
+    }
+
+    // One reading, the way the page and the recordings expect it. Resets the
+    // skipped counts, which were only about the time since the last reading.
+    pub fn reading_json(&mut self, check: &Check, seq: u64, text: &str, ms: u64, hinted: bool, echo: bool) -> serde_json::Value {
+        let value = serde_json::json!({
+            "seq": seq,
+            "text": text,
+            "ms": ms,
+            "window": round1(check.seen.window),
+            "speech": round1(check.seen.speech),
+            "newest": round1(check.seen.newest),
+            "floor": round1(check.floor_db),
+            "threshold": round1(check.threshold_db),
+            "hinted": hinted,
+            "skippedSilent": self.skipped_silent,
+            "skippedStale": self.skipped_stale,
+            "ignored": if echo { "looks like the hint read back, not speech" } else { "" },
+        });
+        self.skipped_silent = 0;
+        self.skipped_stale = 0;
+        value
+    }
+}
+
 pub fn wav_bytes(samples: &[f32]) -> Vec<u8> {
     let data_bytes = (samples.len() * 2) as u32;
     let mut wav = Vec::with_capacity(44 + samples.len() * 2);
@@ -378,6 +735,10 @@ pub fn wav_bytes(samples: &[f32]) -> Vec<u8> {
 // ---------------------------------------------------------------------
 
 fn build_request(port: u16, wav: &[u8], boundary: &str, prompt: &str) -> Vec<u8> {
+    build_request_as(port, wav, boundary, prompt, "json")
+}
+
+fn build_request_as(port: u16, wav: &[u8], boundary: &str, prompt: &str, format: &str) -> Vec<u8> {
     let mut body: Vec<u8> = Vec::with_capacity(wav.len() + 512);
     let mut field = |name: &str, value: &str| {
         body.extend_from_slice(
@@ -385,7 +746,7 @@ fn build_request(port: u16, wav: &[u8], boundary: &str, prompt: &str) -> Vec<u8>
         );
     };
     field("temperature", "0.0");
-    field("response_format", "json");
+    field("response_format", format);
     if !prompt.trim().is_empty() {
         // Whisper treats this as what was said just before, which makes it
         // more likely to spell names and jargon the way the notes do.
@@ -471,23 +832,95 @@ fn read_reply(stream: &mut TcpStream) -> Result<(u16, Vec<u8>), String> {
     Ok((status, body))
 }
 
-// Sends the sound and returns the words the helper heard.
-pub fn transcribe(port: u16, wav: &[u8], boundary: &str, prompt: &str) -> Result<String, String> {
+fn ask_helper(port: u16, request: &[u8], timeout: Duration) -> Result<serde_json::Value, String> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
         .map_err(|e| format!("Could not reach the speech helper: {e}"))?;
-    let _ = stream.set_read_timeout(Some(REQUEST_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
     stream
-        .write_all(&build_request(port, wav, boundary, prompt))
+        .write_all(request)
         .map_err(|e| format!("Could not send sound to the speech helper: {e}"))?;
     let (status, body) = read_reply(&mut stream)?;
     if status != 200 {
         return Err(format!("The speech helper answered with an error ({status})"));
     }
-    let value: serde_json::Value = serde_json::from_slice(&body)
-        .map_err(|_| "The speech helper's answer was not understood".to_string())?;
+    serde_json::from_slice(&body).map_err(|_| "The speech helper's answer was not understood".to_string())
+}
+
+// Sends the sound and returns the words the helper heard.
+pub fn transcribe(port: u16, wav: &[u8], boundary: &str, prompt: &str) -> Result<String, String> {
+    let value = ask_helper(port, &build_request(port, wav, boundary, prompt), REQUEST_TIMEOUT)?;
     Ok(clean_text(value.get("text").and_then(|t| t.as_str()).unwrap_or("")))
+}
+
+// One word and when it was said, in seconds from the start of the sound sent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimedWord {
+    pub word: String,
+    pub start: f64,
+    pub end: f64,
+}
+
+// Like transcribe, but also says when each word was said. Used to make the
+// reference for a recording (what was really said, and when), so it can take
+// longer: it is given a long stretch of sound at once, not a live window.
+pub fn transcribe_timed(port: u16, wav: &[u8], boundary: &str, prompt: &str) -> Result<Vec<TimedWord>, String> {
+    let request = build_request_as(port, wav, boundary, prompt, "verbose_json");
+    let value = ask_helper(port, &request, Duration::from_secs(300))?;
+    Ok(timed_words(&value))
+}
+
+// Reads the words and their times out of a "verbose_json" answer. Segments
+// without word times share out their time between their words.
+pub fn timed_words(value: &serde_json::Value) -> Vec<TimedWord> {
+    let number = |v: Option<&serde_json::Value>| v.and_then(|x| x.as_f64());
+    let mut out: Vec<TimedWord> = Vec::new();
+    for segment in value.get("segments").and_then(|s| s.as_array()).into_iter().flatten() {
+        let words: Vec<&serde_json::Value> = segment
+            .get("words")
+            .and_then(|w| w.as_array())
+            .map(|w| w.iter().collect())
+            .unwrap_or_default();
+        if !words.is_empty() {
+            // Whisper's "words" are really pieces: a new word starts with a
+            // space, and a piece without one ("keeping" after " house", or
+            // "." after "notes") belongs to the word before.
+            let mut first_in_segment = true;
+            for w in words {
+                let raw = w.get("word").and_then(|x| x.as_str()).unwrap_or("");
+                let text = clean_text(raw);
+                if text.is_empty() {
+                    continue;
+                }
+                let start = number(w.get("start")).unwrap_or(0.0);
+                let end = number(w.get("end")).unwrap_or(start).max(start);
+                let joins = !first_in_segment && !raw.starts_with(char::is_whitespace);
+                first_in_segment = false;
+                match out.last_mut() {
+                    Some(last) if joins => {
+                        last.word.push_str(&text);
+                        last.end = last.end.max(end);
+                    }
+                    _ => out.push(TimedWord { word: text, start, end }),
+                }
+            }
+        } else {
+            let text = clean_text(segment.get("text").and_then(|x| x.as_str()).unwrap_or(""));
+            let parts: Vec<&str> = text.split_whitespace().collect();
+            let start = number(segment.get("start")).unwrap_or(0.0);
+            let end = number(segment.get("end")).unwrap_or(start).max(start);
+            let step = (end - start) / parts.len().max(1) as f64;
+            for (i, part) in parts.iter().enumerate() {
+                out.push(TimedWord {
+                    word: part.to_string(),
+                    start: start + step * i as f64,
+                    end: start + step * (i + 1) as f64,
+                });
+            }
+        }
+    }
+    out
 }
 
 fn plain_words(text: &str) -> Vec<String> {
@@ -629,6 +1062,14 @@ fn port_is_open(port: u16) -> bool {
 }
 
 fn start_helper(program: &Path, model: &Path, config: &Config) -> Result<(), String> {
+    let child = spawn_helper(program, model, config.port, config.threads, &config.language, &[])?;
+    *lock(&HELPER) = Some(child);
+    Ok(())
+}
+
+// Starts a helper program. The replay tool uses this to run its own.
+// `extra` is passed on to whisper-server as it is (the replay tool uses it to try settings).
+pub fn spawn_helper(program: &Path, model: &Path, port: u16, threads: u32, language: &str, extra: &[String]) -> Result<Child, String> {
     let mut command = Command::new(program);
     command
         .arg("-m")
@@ -636,11 +1077,12 @@ fn start_helper(program: &Path, model: &Path, config: &Config) -> Result<(), Str
         .arg("--host")
         .arg("127.0.0.1")
         .arg("--port")
-        .arg(config.port.to_string())
+        .arg(port.to_string())
         .arg("-t")
-        .arg(config.threads.to_string())
+        .arg(threads.to_string())
         .arg("-l")
-        .arg(&config.language)
+        .arg(language)
+        .args(extra)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -653,11 +1095,30 @@ fn start_helper(program: &Path, model: &Path, config: &Config) -> Result<(), Str
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000);
     }
-    let child = command
+    command
         .spawn()
-        .map_err(|e| format!("Could not start the speech helper: {e}"))?;
-    *lock(&HELPER) = Some(child);
-    Ok(())
+        .map_err(|e| format!("Could not start the speech helper: {e}"))
+}
+
+// Waits for a helper the replay tool started to answer on this port.
+pub fn wait_for_port(port: u16, child: &mut Child) -> Result<(), String> {
+    let started = Instant::now();
+    loop {
+        if port_is_open(port) {
+            return Ok(());
+        }
+        if let Ok(Some(_)) = child.try_wait() {
+            return Err("The speech helper stopped as soon as it started. Check that the model file is a Whisper ggml model.".to_string());
+        }
+        if started.elapsed() > START_TIMEOUT {
+            return Err("The speech helper took too long to start.".to_string());
+        }
+        thread::sleep(Duration::from_millis(300));
+    }
+}
+
+pub fn port_in_use(port: u16) -> bool {
+    port_is_open(port)
 }
 
 // Waits for the helper to be ready for sound. It stops waiting if the helper
@@ -758,31 +1219,15 @@ fn run(hooks: Hooks, generation: u64, config: Config) {
     (hooks.start_audio)(config.device.clone(), config.auto_gain, config.gain_db);
     set_status(&hooks, "listening", "");
 
-    let mut resampler: Option<(u32, Resampler)> = None;
-    let mut window = Window::new(WINDOW_SECONDS);
-    let mut scratch: Vec<f32> = Vec::new();
+    let mut listener = Listener::new();
+    // The sound in this new channel starts now, so the listener's clock
+    // starts at the recording clock (see Recording below).
+    listener.taken_seconds = fed_seconds();
     let interval = Duration::from_millis(config.interval_ms.max(10));
     let mut last_send = Instant::now();
     let mut sequence: u64 = 0;
     let mut failures = 0;
     let mut was_paused = false;
-    let mut floor = NoiseFloor::new();
-    // Readings not sent since the last one that was, and why (for the log).
-    let (mut skipped_silent, mut skipped_stale) = (0u32, 0u32);
-
-    let mut take_in = |samples: Vec<f32>, rate: u32, window: &mut Window, floor: &mut NoiseFloor| {
-        if resampler.as_ref().map(|(r, _)| *r) != Some(rate) {
-            resampler = Some((rate, Resampler::new(rate, WHISPER_RATE)));
-        }
-        if let Some((_, resampler)) = resampler.as_mut() {
-            scratch.clear();
-            resampler.process(&samples, &mut scratch);
-            for frame in scratch.chunks_exact(FRAME) {
-                floor.update(frame_db(frame));
-            }
-            window.push(&scratch);
-        }
-    };
 
     while alive() {
         // Wait briefly for sound, then take in everything else already
@@ -790,14 +1235,14 @@ fn run(hooks: Hooks, generation: u64, config: Config) {
         // keeps sending meanwhile: taking only one piece per pass would leave
         // the window stuck on old sound while the queue grows without end.
         match receiver.recv_timeout(Duration::from_millis(50)) {
-            Ok((samples, rate)) => take_in(samples, rate, &mut window, &mut floor),
+            Ok((samples, rate)) => listener.take_in(&samples, rate),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
         let mut disconnected = false;
         loop {
             match receiver.try_recv() {
-                Ok((samples, rate)) => take_in(samples, rate, &mut window, &mut floor),
+                Ok((samples, rate)) => listener.take_in(&samples, rate),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     disconnected = true;
@@ -814,7 +1259,7 @@ fn run(hooks: Hooks, generation: u64, config: Config) {
                 was_paused = true;
                 set_status(&hooks, "paused", "");
             }
-            window.clear();
+            listener.clear();
             last_send = Instant::now();
             continue;
         }
@@ -828,37 +1273,15 @@ fn run(hooks: Hooks, generation: u64, config: Config) {
         }
         last_send = Instant::now();
 
-        let snapshot = window.snapshot();
-        let threshold = floor.threshold_db();
-        let decision = decide(&snapshot, threshold);
-        let seen = stats(&snapshot, threshold);
+        let check = listener.check();
         // A once-a-second view of what the detector is doing, for the log.
-        (hooks.event)(
-            "voice-detector",
-            &serde_json::json!({
-                "decision": decision.word(),
-                "floor": round1(floor.db()),
-                "threshold": round1(threshold),
-                "window": round1(seen.window),
-                "speech": round1(seen.speech),
-                "newest": round1(seen.newest),
-            })
-            .to_string(),
-        );
-        match decision {
-            Decision::Send => {}
-            Decision::Silent => {
-                skipped_silent += 1;
-                continue;
-            }
-            Decision::Nothing => {
-                skipped_stale += 1;
-                continue;
-            }
-            Decision::TooShort => continue,
+        (hooks.event)("voice-detector", &Listener::detector_json(&check));
+        if check.decision != Decision::Send {
+            continue;
         }
         sequence += 1;
-        let wav = wav_bytes(&snapshot);
+        let window_end = listener.taken_seconds;
+        let wav = wav_bytes(&check.snapshot);
         let hint = current_hint();
         let started = Instant::now();
         match transcribe(config.port, &wav, &format!("----oppt{sequence}"), &hint) {
@@ -868,27 +1291,11 @@ fn run(hooks: Hooks, generation: u64, config: Config) {
                     set_status(&hooks, "listening", "");
                 }
                 if !text.is_empty() {
-                    let echo = !hint.is_empty() && looks_like_hint(&text, &hint, seen.speech);
-                    (hooks.event)(
-                        "voice-text",
-                        &serde_json::json!({
-                            "seq": sequence,
-                            "text": text,
-                            "ms": started.elapsed().as_millis() as u64,
-                            "window": round1(seen.window),
-                            "speech": round1(seen.speech),
-                            "newest": round1(seen.newest),
-                            "floor": round1(floor.db()),
-                            "threshold": round1(threshold),
-                            "hinted": !hint.is_empty(),
-                            "skippedSilent": skipped_silent,
-                            "skippedStale": skipped_stale,
-                            "ignored": if echo { "looks like the hint read back, not speech" } else { "" },
-                        })
-                        .to_string(),
-                    );
-                    skipped_silent = 0;
-                    skipped_stale = 0;
+                    let echo = !hint.is_empty() && looks_like_hint(&text, &hint, check.seen.speech);
+                    let ms = started.elapsed().as_millis() as u64;
+                    let reading = listener.reading_json(&check, sequence, &text, ms, !hint.is_empty(), echo);
+                    record_reading(&reading, window_end);
+                    (hooks.event)("voice-text", &reading.to_string());
                 }
             }
             Err(e) => {
@@ -1688,5 +2095,89 @@ HTTPServer(('127.0.0.1', port), H).serve_forever()
         assert!(*r.audio_stopped.lock().unwrap() >= 1, "the microphone should be released");
         GENERATION.fetch_add(1, Ordering::SeqCst);
         let _ = std::fs::remove_dir_all(&folder);
+    }
+    // ----- recording a session -----
+
+    #[test]
+    fn a_recording_keeps_the_sound_and_events_in_step() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let root = temp_folder("recording");
+        // Not listening: refused, with a reason.
+        *lock(&STATUS) = String::new();
+        assert!(start_recording(&root, "x", serde_json::json!({})).unwrap_err().contains("listening"));
+
+        *lock(&STATUS) = "{\"state\":\"listening\",\"detail\":\"\"}".to_string();
+        set_hint("");
+        let folder = start_recording(&root, "2026-11-28 20:15:03 <test>", serde_json::json!({ "hint": true })).unwrap();
+        assert_eq!(folder.file_name().unwrap().to_string_lossy(), "2026-11-28 20-15-03 -test-");
+        assert!(start_recording(&root, "again", serde_json::json!({})).is_err(), "one recording at a time");
+        assert!(is_recording());
+
+        // 2 s of 48 kHz sound in pieces, with an event after the first second.
+        let sound = tone(48_000, 2.0, 0.2);
+        for (i, piece) in sound.chunks(480).enumerate() {
+            feed(piece, 48_000);
+            if i == 99 {
+                record_event(serde_json::json!({ "kind": "slide", "slide": 3, "notes": "hello", "t": 99 }));
+            }
+        }
+        set_hint("some words of the notes");
+        set_hint("some words of the notes"); // the same again: not repeated
+        record_event(serde_json::json!("not an object"));
+        wait_for("the sound to be written", || recording_json()["seconds"].as_f64().unwrap_or(0.0) >= 1.99);
+        let stopped = stop_recording().unwrap();
+        assert_eq!(stopped, folder);
+        assert!(!is_recording());
+        assert_eq!(recording_json()["on"], false);
+
+        // The writer thread finishes the file when it notices the stop.
+        wait_for("audio.wav to be finished", || {
+            std::fs::read(folder.join("audio.wav")).map(|d| u32::from_le_bytes(d[40..44].try_into().unwrap()) >= 63_000).unwrap_or(false)
+        });
+        let wav = std::fs::read(folder.join("audio.wav")).unwrap();
+        assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), WHISPER_RATE);
+        let samples = (wav.len() - 44) / 2;
+        assert!((samples as i64 - 32_000).abs() <= 2, "{samples} samples");
+        assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize, samples * 2);
+
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(folder.join("events.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines[0]["kind"], "start");
+        assert_eq!(lines[0]["hint"], true);
+        assert_eq!(lines[1]["kind"], "slide");
+        // Stamped by the sound fed so far (1 s), not by what the page said.
+        assert!((lines[1]["t"].as_f64().unwrap() - 1.0).abs() < 0.001, "{}", lines[1]["t"]);
+        assert_eq!(lines[2]["kind"], "hint");
+        assert!((lines[2]["t"].as_f64().unwrap() - 2.0).abs() < 0.001);
+
+        // Nothing is recorded once stopped.
+        record_event(serde_json::json!({ "kind": "slide" }));
+        assert_eq!(std::fs::read_to_string(folder.join("events.jsonl")).unwrap().lines().count(), 3);
+        set_hint("");
+        *lock(&STATUS) = String::new();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_listener_reports_readings_like_the_app() {
+        let mut listener = Listener::new();
+        listener.take_in(&vec![0.0; 48_000 * 2], 48_000);
+        assert!((listener.taken_seconds - 2.0).abs() < 1e-9);
+        assert_eq!(listener.check().decision, Decision::Silent);
+        listener.take_in(&tone(48_000, 3.0, 0.1), 48_000);
+        let check = listener.check();
+        assert_eq!(check.decision, Decision::Send);
+        let reading = listener.reading_json(&check, 7, "hello", 1234, true, false);
+        assert_eq!(reading["seq"], 7);
+        assert_eq!(reading["skippedSilent"], 1);
+        assert_eq!(reading["ignored"], "");
+        // The counts start again after each reading.
+        assert_eq!(listener.reading_json(&check, 8, "x", 1, false, true)["skippedSilent"], 0);
+        listener.clear();
+        assert_eq!(listener.check().decision, Decision::TooShort);
     }
 }

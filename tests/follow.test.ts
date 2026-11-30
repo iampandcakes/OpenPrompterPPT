@@ -7,7 +7,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Follower, tokenize, similarity, soundKey } from "../src/lib/follow.ts";
+import { Follower, tokenize, similarity, soundKey, hintText, HINT_SHAPE } from "../src/lib/follow.ts";
 
 // A repeatable random number generator, so a failure can be reproduced.
 function random(seed: number) {
@@ -327,4 +327,25 @@ test("every decision comes with a reason in words, for the diagnostics log", () 
   assert.match(phantom.why, /^ignored/);
   const empty = new Follower("").hear("hello there everyone");
   assert.match(empty.why, /no notes/);
+});
+
+test("the hint holds no notes still to come and stops before the sound", () => {
+  // Plain short words named by place: w(0) is "waa", w(1) "wab" and so on.
+  const w = (i: number) => "w" + String.fromCharCode(97 + Math.floor(i / 26)) + String.fromCharCode(97 + (i % 26));
+  const words = Array.from({ length: 120 }, (_, i) => (i === 70 ? "Ramanathan" : i === 90 ? "echocardiography" : w(i)));
+  const notes = words.join(" ");
+  const tokens = tokenize(notes);
+  // The default: just the unusual words from the start of the sound to a little ahead.
+  assert.equal(hintText(notes, tokens, 80), "Ramanathan, echocardiography.");
+  // With notes already said as well (said: 30):
+  const hint = hintText(notes, tokens, 80, { ...HINT_SHAPE, said: 30 });
+  // The notes said before the sound: words 30 to 59 (80 less the gap of 20, 30 of them),
+  // after the unusual words from the start of the sound to a little ahead.
+  assert.equal(hint, "Ramanathan, echocardiography. " + words.slice(30, 60).join(" "));
+  // Near the start nothing has been said before the sound yet: just the unusual words.
+  assert.equal(hintText(notes, tokens, 20), "Ramanathan.");
+  assert.equal(hintText(notes, tokens, 0), "");
+  // The old shape (notes before and after the place) can still be asked for, to compare.
+  const old = hintText(notes, tokens, 80, { ...HINT_SHAPE, said: 25, gap: 0, terms: 0, ahead: 60 });
+  assert.equal(old, words.slice(55, 120).join(" "));
 });

@@ -20,7 +20,8 @@ Goal: the notes scroll by themselves, following the speaker's voice, so the oper
 1. Microphone picker, level meter, automatic or manual gain. (done: Settings > Voice follow)
 2. Recognition and matching against the current slide's notes, with a live transcript view for testing.
 3. Tuning: smoothness, recovery, accents, speed on real laptops. Needs real recordings of the
-   people who will speak.
+   people who will speak. Record, replay and score sessions with the tools in
+   [VOICE-TUNING.md](VOICE-TUNING.md).
 
 ## Stage 1 notes
 - Audio is captured in Rust with the cpal library (WASAPI on Windows), so there are no browser permission
@@ -88,8 +89,11 @@ Goal: the notes scroll by themselves, following the speaker's voice, so the oper
 - Whisper is only asked about sound when there is speech in the window, with some in the newest 1.5 s.
 
 **Notes as a hint** (Settings > Voice follow, off by default)
-- Sends Whisper the 25 words before and 60 words after the current place in the notes as its "prompt"
-  (what was said just before). This helps with names, jargon and accents in scripted speeches, and may
-  pull it towards the script when the speaker ad-libs, so test both ways.
+- Sends Whisper part of the notes as its "prompt" (what was said just before), to help with names,
+  jargon and accents. Since 30 Nov: a list of the unusual words (names, long words, numbers) near the
+  place, then the notes said before the 8 seconds of sound being sent. It no longer sends the notes
+  still to come. The first version (25 words before and 60 after the place) made Whisper slower.
+  See "What the test recording showed" in [VOICE-TUNING.md](VOICE-TUNING.md). Keep it off unless a
+  replay of real speakers shows it helps.
 - If Whisper reads the hint back when it hears only noise, that reading is dropped (a long unbroken run of
   the hint's words, with far too little speech to have said them) and the log says so.

@@ -11,7 +11,7 @@
   import type { Settings } from "$lib/settings";
   import { loadFolderFonts } from "$lib/fonts";
   import { formatClock } from "$lib/clock";
-  import { Follower } from "$lib/follow";
+  import { Follower, hintText } from "$lib/follow";
   import type { FollowState } from "$lib/follow";
   import { wordOffsets, offsetOfWord, wordAtOffset } from "$lib/voicepos";
   import { enableAutoscroll } from "$lib/autoscroll";
@@ -187,11 +187,34 @@
     const position = follower.current().position;
     if (!force && Math.abs(position - hintSentFor) < 8) return;
     hintSentFor = position;
-    // A little before the place, and what is coming up.
-    const first = tokens[Math.max(0, Math.min(tokens.length - 1, position - 25))];
-    const last = tokens[Math.min(tokens.length - 1, position + 60)];
     hintOn = true;
-    invoke("set_voice_hint", { text: notesPlain.slice(first.start, last.end) }).catch(() => {});
+    invoke("set_voice_hint", { text: hintText(notesPlain, tokens, position) }).catch(() => {});
+  }
+
+  // ---- Recording a session (Settings > Voice follow > Diagnostics log) ----
+  // The Rust side records the sound; this adds what happened on the page, so
+  // the session can be replayed and scored later (docs/VOICE-TUNING.md).
+  let recording = false;
+  function recordEvent(event: Record<string, unknown>) {
+    if (recording) invoke("voice_record_event", { event }).catch(() => {});
+  }
+  // Where things stand, so a recording started mid-slide has the notes.
+  function recordState() {
+    recordEvent({ kind: "slide", slide, notes: notesPlain, words: follower.wordCount });
+    const position = follower.current().position;
+    if (position > 0) recordEvent({ kind: "move", word: position, by: "start" });
+    if (voicePaused) recordEvent({ kind: "pause" });
+  }
+  function handleRecording(event: { payload: unknown }) {
+    try {
+      const raw = event.payload;
+      const status = (typeof raw === "string" ? JSON.parse(raw) : raw) as { on: boolean };
+      const was = recording;
+      recording = !!status.on;
+      if (recording && !was) recordState();
+    } catch {
+      // ignore
+    }
   }
   $: {
     // Turning the setting on or off takes effect straight away.
@@ -216,6 +239,7 @@
       followState = "waiting";
       voiceTarget = null;
       logNote("Slide " + slide + ": " + follower.wordCount + " words of notes. Following starts at the top.");
+      recordEvent({ kind: "slide", slide, notes: notesPlain, words: follower.wordCount });
     } else {
       follower.moveTo(keep);
     }
@@ -229,6 +253,7 @@
       const word = wordAtOffset(offsets, y);
       follower.moveTo(word);
       if (s.voiceFollow) logNote("You moved the notes. Following carries on from word " + word + ".");
+      recordEvent({ kind: "move", word, by: "operator" });
       sendHint();
     }
   }
@@ -275,6 +300,16 @@
       }
       const update = follower.hear(heard.text);
       followState = update.state;
+      recordEvent({
+        kind: "follow",
+        seq: heard.seq,
+        slide,
+        position: update.position,
+        state: update.state,
+        moved: update.moved,
+        confidence: Math.round(update.confidence * 1000) / 1000,
+        why: update.why,
+      });
       pushLog({
         ...entry,
         state: update.state,
@@ -300,6 +335,7 @@
     voicePaused = paused;
     if (paused) voiceTarget = null;
     logNote(paused ? "Voice follow paused." : "Voice follow resumed.");
+    recordEvent({ kind: paused ? "pause" : "resume" });
     invoke("set_voice_paused", { paused }).catch(() => {});
   }
 
@@ -728,6 +764,9 @@
     invoke<string>("get_voice_status")
       .then((raw) => handleVoiceStatus({ payload: raw }))
       .catch(() => {});
+    invoke<unknown>("get_voice_recording")
+      .then((raw) => handleRecording({ payload: raw }))
+      .catch(() => {});
     refreshPresetName();
     // Fonts from the "fonts" folder change the size of the text, so
     // measure again once they have loaded.
@@ -738,6 +777,7 @@
       listen<string>("control", handleControl),
       listen<unknown>("voice-status", handleVoiceStatus),
       listen<unknown>("voice-text", handleVoiceText),
+      listen<unknown>("voice-recording", handleRecording),
       listen<unknown>("voice-log-request", sendLogDump),
       listen<unknown>("voice-log-clear", () => {
         voiceLog = [];
@@ -816,6 +856,40 @@
       resizeObserver.disconnect();
     };
   });
+
+  // ---- Status for remote controllers (the Bitfocus Companion module) ----
+  // Whenever something a button might show changes, tell the Rust side,
+  // which passes it on to Companion over OSC. Only changes are sent.
+  let remoteStatusSent = "";
+  $: {
+    const remoteStatus = JSON.stringify({
+      playing,
+      speed: level,
+      slide,
+      total,
+      mode,
+      builds: clicksIndex,
+      buildsTotal: clicksCount,
+      connection,
+      pptFocused,
+      voiceFollow: s.voiceFollow,
+      voicePaused,
+      voiceState,
+      followState,
+      onTop,
+      bar: barShown,
+      textSize: s.fontSize,
+      preset: presetName,
+      videoPresent: video.present,
+      videoPlaying: video.playing,
+      videoPosition: Math.round(video.position / 1000),
+      videoLength: Math.round(video.length / 1000),
+    });
+    if (remoteStatus !== remoteStatusSent) {
+      remoteStatusSent = remoteStatus;
+      invoke("set_remote_status", { status: remoteStatus }).catch(() => {});
+    }
+  }
 
   function handleControl(event: { payload: string }) {
     const command = event.payload;

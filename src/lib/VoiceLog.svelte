@@ -204,6 +204,81 @@
     entries = [];
     emit("voice-log-clear").catch(() => {});
   }
+
+  // ---- Recording the session, to replay and tune with later ----
+  type Recording = { on: boolean; folder?: string; seconds?: number; full?: boolean };
+  let rec: Recording = { on: false };
+  let recMessage = "";
+  let recFailed = false;
+  let recTimer: ReturnType<typeof setInterval> | undefined;
+
+  function refreshRecording() {
+    invoke<Recording>("get_voice_recording")
+      .then((r) => (rec = r))
+      .catch(() => {});
+  }
+
+  onMount(() => {
+    refreshRecording();
+    recTimer = setInterval(refreshRecording, 1000);
+    const stop = listen<unknown>("voice-recording", (e) => {
+      const r = parse<Recording>(e.payload);
+      if (r) rec = r;
+    });
+    return () => {
+      if (recTimer) clearInterval(recTimer);
+      stop.then((fn) => fn());
+    };
+  });
+
+  // A folder name from the local date and time, such as "2026-11-28 20-15-03".
+  function sessionName(): string {
+    const d = new Date();
+    const two = (n: number) => String(n).padStart(2, "0");
+    return d.getFullYear() + "-" + two(d.getMonth() + 1) + "-" + two(d.getDate()) + " " + two(d.getHours()) + "-" + two(d.getMinutes()) + "-" + two(d.getSeconds());
+  }
+
+  async function startRecording() {
+    recMessage = "";
+    recFailed = false;
+    try {
+      await invoke<string>("start_voice_recording", {
+        name: sessionName(),
+        info: { hint, modelSetting: model, port, recordedAt: new Date().toString() },
+      });
+      refreshRecording();
+    } catch (e) {
+      recFailed = true;
+      recMessage = String(e);
+    }
+  }
+
+  async function stopRecording() {
+    try {
+      const folder = await invoke<string | null>("stop_voice_recording");
+      recFailed = false;
+      recMessage = folder ? "Saved in " + folder : "";
+      refreshRecording();
+    } catch (e) {
+      recFailed = true;
+      recMessage = String(e);
+    }
+  }
+
+  function openRecordings() {
+    invoke("open_recordings_folder").catch((e) => {
+      recFailed = true;
+      recMessage = String(e);
+    });
+  }
+
+  const duration = (seconds = 0) => {
+    const s = Math.floor(seconds);
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const two = (n: number) => String(n).padStart(2, "0");
+    return (h > 0 ? h + ":" + two(m) : String(m)) + ":" + two(s % 60);
+  };
 </script>
 
 <div class="log">
@@ -232,6 +307,26 @@
     <span class="copied" class:failed={!copyWorked} role="status">{copied}</span>
   </div>
   <p class="summary">{summary}</p>
+
+  <div class="record">
+    <div class="row">
+      {#if rec.on}
+        <button type="button" class="recording" on:click={stopRecording}>
+          <span class="dot" aria-hidden="true"></span> Stop recording ({duration(rec.seconds)})
+        </button>
+      {:else}
+        <button type="button" on:click={startRecording}>Record session</button>
+      {/if}
+      <button type="button" on:click={openRecordings}>Open recordings</button>
+      <span class="copied" class:failed={recFailed} role="status">
+        {rec.full ? "Reached the 3 hour limit. Press Stop recording." : recMessage}
+      </span>
+    </div>
+    <p class="note small">
+      Saves what voice follow hears, with the slides, notes and what the matcher did, so the same speech can be
+      replayed and scored later to tune voice follow. About 115 MB an hour. Recordings stay on this laptop.
+    </p>
+  </div>
 
   {#if waited && !heardFromMain && entries.length === 0}
     <p class="note">Nothing received yet. The log fills in while the prompter window is open, voice follow is on and a slide has notes.</p>
@@ -307,6 +402,27 @@
   .summary {
     color: #b8b8bc;
     margin: 0.6rem 0;
+  }
+  .record {
+    margin: 0.2rem 0 0.8rem;
+  }
+  .note.small {
+    font-size: 0.85em;
+    margin-top: 0.4rem;
+  }
+  button.recording {
+    background: #3d1717;
+    border-color: #d9573b;
+    color: #ffb199;
+    font-variant-numeric: tabular-nums;
+  }
+  .dot {
+    display: inline-block;
+    width: 0.6em;
+    height: 0.6em;
+    border-radius: 50%;
+    background: #ff5a4a;
+    margin-right: 0.3em;
   }
   .entries {
     list-style: none;

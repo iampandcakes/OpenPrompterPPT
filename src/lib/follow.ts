@@ -226,6 +226,81 @@ function bestFit(
   return best;
 }
 
+// Finds where these words best fit anywhere in the notes, preferring places
+// near `near` (pass null for no preference). Used offline, to line up what
+// was really said with the notes when scoring a recording (tools/score.ts).
+const preparedCache = new WeakMap<Token[], { prepared: Prepared; rows: Map<string, Float32Array> }>();
+export function locate(notes: Token[], heard: string[], near: number | null): { end: number; confidence: number } | null {
+  const words = heard.filter((w) => w.length > 0 && !FILLERS.has(w));
+  // The same notes are searched many times in a row, so keep the work.
+  let cached = preparedCache.get(notes);
+  if (!cached) {
+    cached = { prepared: prepare(notes), rows: new Map() };
+    preparedCache.set(notes, cached);
+  }
+  const { prepared, rows: rowCache } = cached;
+  const rows = words.map((w) => {
+    let row = rowCache.get(w);
+    if (!row) {
+      row = new Float32Array(prepared.distinct.length);
+      for (let i = 0; i < prepared.distinct.length; i++) row[i] = similarity(w, prepared.distinct[i]);
+      rowCache.set(w, row);
+    }
+    return row;
+  });
+  const penalty = near === null ? () => 0 : (end: number) => 0.003 * Math.abs(end - near);
+  const fit = bestFit(words, rows, prepared, 0, notes.length, penalty);
+  return fit ? { end: fit.end, confidence: fit.confidence } : null;
+}
+
+// The hint offered to the recogniser as its "prompt". Whisper reads a prompt
+// as the words said just before the sound it is given, and it is given the
+// last 8 seconds, which overlap what the speaker has already said. So:
+// - The notes coming up must not be in it: Whisper then avoids "repeating"
+//   them and makes something else up.
+// - The notes just said must stop before the sound starts (the gap), or
+//   Whisper leaves out the start of the sound as already written down.
+// What it can hold: a short list of the unusual words (names, jargon) around
+// the speaker's place, so they are spelt right, then the notes said before
+// the sound. The replay tool can try other shapes (docs/VOICE-TUNING.md).
+export type HintShape = {
+  said: number; // words of notes said before the sound
+  gap: number; // words left out just before the speaker's place (about 8 s of speech)
+  terms: number; // unusual words listed, at most
+  lookahead: number; // how far ahead of the place (in words) to look for them
+  ahead: number; // words of the notes coming up, as they are (the old hint; 0 = none)
+};
+// On the first test recording (Nov 2026) the list of unusual words alone did best
+// of the shapes tried (docs/VOICE-TUNING.md), so by default no notes are sent as they are.
+export const HINT_SHAPE: HintShape = { said: 0, gap: 20, terms: 12, lookahead: 60, ahead: 0 };
+
+function isUnusual(t: Token, raw: string): boolean {
+  if (t.numeric || t.word.length >= 7) return true;
+  return /^\p{Lu}/u.test(raw) && t.word.length >= 3 && !SMALL_WORDS.has(t.word);
+}
+
+export function hintText(notesText: string, tokens: Token[], position: number, shape: HintShape = HINT_SHAPE): string {
+  if (tokens.length === 0) return "";
+  const at = Math.max(0, Math.min(tokens.length, position));
+  const saidEnd = Math.max(0, at - shape.gap); // the word after the last one said that is sent
+  // Unusual words from the start of the sound to a little way ahead.
+  const terms: string[] = [];
+  const seen = new Set<string>();
+  for (let i = saidEnd; i < Math.min(tokens.length, at + shape.lookahead) && terms.length < shape.terms; i++) {
+    const t = tokens[i];
+    const raw = notesText.slice(t.start, t.end);
+    if (!isUnusual(t, raw) || seen.has(t.word)) continue;
+    seen.add(t.word);
+    terms.push(raw);
+  }
+  const parts: string[] = [];
+  if (terms.length > 0) parts.push(terms.join(", ") + ".");
+  const first = Math.max(0, (shape.ahead > 0 ? at : saidEnd) - shape.said);
+  const last = shape.ahead > 0 ? Math.min(tokens.length, at + shape.ahead) : saidEnd;
+  if (last > first) parts.push(notesText.slice(tokens[first].start, tokens[last - 1].end));
+  return parts.join(" ");
+}
+
 // ---------------------------------------------------------------------
 // The follower
 // ---------------------------------------------------------------------
