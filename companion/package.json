@@ -1,12 +1,13 @@
 {
 	"name": "openprompterppt",
-	"version": "0.1.0",
+	"version": "0.1.8",
 	"main": "src/main.js",
 	"type": "module",
 	"private": true,
 	"scripts": {
 		"format": "prettier -w .",
 		"check": "companion-module-check",
+		"icons": "node tools/make-icons.cjs",
 		"package": "companion-module-build",
 		"test": "node --test tests/"
 	},
@@ -23,6 +24,7 @@
 	},
 	"devDependencies": {
 		"@companion-module/tools": "^3.1.1",
+		"@resvg/resvg-js": "^2.6.2",
 		"prettier": "^3.9.9"
 	},
 	"prettier": "@companion-module/tools/.prettierrc.json"

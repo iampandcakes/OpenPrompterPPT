@@ -4,8 +4,9 @@ import { UpgradeScripts } from './upgrades.js'
 import { UpdateActions } from './actions.js'
 import { UpdateFeedbacks } from './feedbacks.js'
 import { UpdateVariableDefinitions, variableValuesFrom } from './variables.js'
-import { UpdatePresets } from './presets.js'
+import { UpdatePresets, presetConfigFields } from './presets.js'
 import { encodeMessage, decodeMessage } from './osc.js'
+import { SteadyStatus } from './steady.js'
 
 export { UpgradeScripts }
 
@@ -26,6 +27,7 @@ export default class OpenPrompterInstance extends InstanceBase {
 		this.lastReply = 0
 		this.socket = null
 		this.timer = null
+		this.steady = new SteadyStatus((status) => this.showStatus(status))
 	}
 
 	async init(config) {
@@ -45,7 +47,9 @@ export default class OpenPrompterInstance extends InstanceBase {
 	async configUpdated(config) {
 		this.stop(true)
 		this.config = config
+		this.updatePresets()
 		this.state = {}
+		this.steady = new SteadyStatus((status) => this.showStatus(status))
 		this.connected = false
 		this.start()
 	}
@@ -59,7 +63,7 @@ export default class OpenPrompterInstance extends InstanceBase {
 				label: 'OpenPrompterPPT',
 				value:
 					'Enter the address of the computer running OpenPrompterPPT (127.0.0.1 if it is this computer) ' +
-					'and its OSC port, shown in OpenPrompterPPT under Settings > Network (9000 unless you changed it).',
+					'and its OSC port, shown in OpenPrompterPPT under Settings > Network.',
 			},
 			{
 				type: 'textinput',
@@ -84,6 +88,7 @@ export default class OpenPrompterInstance extends InstanceBase {
 				width: 12,
 				default: true,
 			},
+			...presetConfigFields(),
 		]
 	}
 
@@ -128,6 +133,7 @@ export default class OpenPrompterInstance extends InstanceBase {
 	}
 
 	stop(sayGoodbye) {
+		this.steady.cancel()
 		if (this.timer) clearInterval(this.timer)
 		this.timer = null
 		const socket = this.socket
@@ -188,8 +194,14 @@ export default class OpenPrompterInstance extends InstanceBase {
 			return
 		}
 		this.lastReply = Date.now()
-		this.state = status
 		if (!this.connected) this.setConnected(true)
+		this.steady.update(status)
+	}
+
+	/** Shows a status on the buttons (after SteadyStatus has smoothed it). */
+	showStatus(status) {
+		this.state = status
+		if (!this.connected) return
 		this.setVariableValues(variableValuesFrom(this.state, true))
 		this.checkAllFeedbacks()
 	}

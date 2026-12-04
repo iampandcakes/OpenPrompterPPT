@@ -1,166 +1,364 @@
 // Ready-made buttons. Drag them from the Presets tab onto a page.
+// Each has an icon at the top (from icons.js) and short text below it.
+
+import { ICONS } from './icons.js'
 
 const WHITE = 0xffffff
 const BLACK = 0x000000
-const GREY = 0x303030
-const GREEN = 0x00a000
-const RED = 0xc00000
-const AMBER = 0xd08000
-const BLUE = 0x0050c0
+const DIM = 0x808080
+
+/** Preset colours the connection's settings can change: [label, default]. */
+export const PRESET_COLOURS = {
+	colour_on: ['On (playing, listening...)', 0x00a000],
+	colour_warning: ['Warning (last slide, builds left...)', 0xd08000],
+	colour_problem: ['Problem / paused', 0xc00000],
+	colour_button: ['Button background', 0x000000],
+	colour_ui: ['Window and text size buttons background', 0x303030],
+	colour_voice: ['Voice follow buttons background', 0x2a1450],
+	colour_presets: ['Preset load buttons background', 0x053c3c],
+	colour_slides: ['Next / previous background', 0x0050c0],
+	colour_display: ['Display-only background', 0x000000],
+}
+
+/** The settings on the connection's page that change the presets. */
+export function presetConfigFields() {
+	return [
+		{
+			type: 'static-text',
+			id: 'preset_info',
+			width: 12,
+			label: 'Preset buttons',
+			value:
+				'These change the buttons in the Presets tab. Buttons already on a page keep their look: drag them in again to update them.',
+		},
+		{
+			type: 'checkbox',
+			id: 'preset_labels',
+			label: 'Labels on plain buttons (off: icon only; buttons with live text keep it)',
+			width: 12,
+			default: true,
+		},
+		...Object.entries(PRESET_COLOURS).map(([id, [label, value]]) => ({
+			type: 'colorpicker',
+			id,
+			label,
+			width: 4,
+			default: value,
+			returnType: 'number',
+		})),
+	]
+}
+
+/** A colour from the settings, or its default. */
+function colour(config, id) {
+	const value = config?.[id]
+	if (typeof value === 'number' && Number.isFinite(value)) return value & 0xffffff
+	if (typeof value === 'string' && /^#?[0-9a-f]{6}$/i.test(value)) return parseInt(value.replace('#', ''), 16)
+	return PRESET_COLOURS[id][1]
+}
+
+/** Black text on light colours, white on dark ones. */
+// How solid button text is (1 = solid). Companion keeps a colour's
+// transparency in its top byte, where 0 is solid and 255 is clear.
+const TEXT_OPACITY = 0.8
+const textAlpha = (color) => ((Math.round(255 * (1 - TEXT_OPACITY)) << 24) | (color & 0xffffff)) >>> 0
+
+function textOn(bgcolor) {
+	const r = (bgcolor >> 16) & 255
+	const g = (bgcolor >> 8) & 255
+	const b = bgcolor & 255
+	return textAlpha(0.299 * r + 0.587 * g + 0.114 * b > 150 ? BLACK : WHITE)
+}
 
 export function UpdatePresets(self) {
+	const GREEN = colour(self.config, 'colour_on')
+	const AMBER = colour(self.config, 'colour_warning')
+	const RED = colour(self.config, 'colour_problem')
+	const PLAIN = colour(self.config, 'colour_button')
+	const GREY = colour(self.config, 'colour_ui')
+	const PURPLE = colour(self.config, 'colour_voice')
+	const TEAL = colour(self.config, 'colour_presets')
+	const BLUE = colour(self.config, 'colour_slides')
+	const SHOW = colour(self.config, 'colour_display')
+	const labels = self.config?.preset_labels !== false
+
 	const v = (name) => `$(${self.label}:${name})`
 	const presets = {}
 	const sections = []
 
-	// One button: a press runs `actions`; `feedbacks` change how it looks.
-	function button(id, name, text, actions, feedbacks = [], bgcolor = GREY, size = '14') {
+	/**
+	 * One button. A press runs `actions`; `feedbacks` change its colours.
+	 * With an icon, the text sits underneath it, so keep it to one or two short lines.
+	 */
+	function button(id, { name, icon, text = '', actions = [], feedbacks = [], bgcolor = PLAIN, size = '14' }) {
+		// With labels off, plain labels go and the icon gets bigger. Live text (variables) stays.
+		if (icon && !labels && !text.includes('$(')) text = ''
+		const style = { text, size, color: textOn(bgcolor), bgcolor }
+		if (icon) {
+			style.png64 = ICONS[icon]
+			style.pngalignment = 'center:center'
+			// Text in the middle, over the faint icon.
+			style.alignment = 'center:center'
+		}
 		presets[id] = {
 			type: 'simple',
 			name,
-			style: { text, size, color: WHITE, bgcolor },
+			style,
 			steps: [{ down: actions, up: [] }],
 			feedbacks,
 		}
 		return id
 	}
 	const act = (actionId, options = {}) => ({ actionId, options })
-	const lit = (feedbackId, bgcolor, color = WHITE, options = {}) => ({
+	const lit = (feedbackId, bgcolor, color = textOn(bgcolor), options = {}) => ({
 		feedbackId,
 		options,
 		style: { bgcolor, color },
 	})
+	const offline = lit('disconnected', BLACK, DIM)
 	function section(id, name, description, ids) {
 		sections.push({ id, name, description, definitions: ids })
 	}
 
 	section('scrolling', 'Scrolling', 'Play, pause and speed', [
-		button(
-			'scroll_toggle',
-			'Play / pause',
-			`${v('scrolling')}\\nSpeed ${v('speed')}`,
-			[act('scroll', { mode: 'toggle' })],
-			[lit('playing', GREEN), lit('disconnected', BLACK, 0x808080)],
-			RED,
-		),
-		button('scroll_play', 'Play', 'PLAY', [act('scroll', { mode: 'play' })], [lit('playing', GREEN)]),
-		button('scroll_pause', 'Pause', 'PAUSE', [act('scroll', { mode: 'pause' })], [lit('paused', RED)]),
-		button('speed_faster', 'Faster', `FASTER\\n${v('speed')}`, [act('speed_step', { direction: 'faster' })]),
-		button('speed_slower', 'Slower', `SLOWER\\n${v('speed')}`, [act('speed_step', { direction: 'slower' })]),
-		button('speed_display', 'Speed (shows the speed)', `SPEED\\n${v('speed')}`, [], [], BLACK, '18'),
-		button('nudge_up', 'Nudge up', 'NUDGE\\n▲', [act('nudge', { direction: 'up' })]),
-		button('nudge_down', 'Nudge down', 'NUDGE\\n▼', [act('nudge', { direction: 'down' })]),
-		button('top', 'Back to the top', 'TOP OF\\nNOTES', [act('top')]),
+		button('scroll_toggle', {
+			name: 'Play / pause (shows state and speed)',
+			icon: 'playpause',
+			text: `${v('scrolling')} ${v('speed')}`,
+			size: 'auto',
+			actions: [act('scroll', { mode: 'toggle' })],
+			feedbacks: [lit('playing', GREEN), offline],
+			bgcolor: RED,
+		}),
+		button('scroll_play', {
+			name: 'Play',
+			icon: 'play',
+			text: 'PLAY',
+			actions: [act('scroll', { mode: 'play' })],
+			feedbacks: [lit('playing', GREEN), offline],
+		}),
+		button('scroll_pause', {
+			name: 'Pause',
+			icon: 'pause',
+			text: 'PAUSE',
+			actions: [act('scroll', { mode: 'pause' })],
+			feedbacks: [lit('paused', RED), offline],
+		}),
+		button('speed_faster', {
+			name: 'Faster',
+			icon: 'faster',
+			text: `FASTER ${v('speed')}`,
+			size: 'auto',
+			actions: [act('speed_step', { direction: 'faster' })],
+			feedbacks: [offline],
+		}),
+		button('speed_slower', {
+			name: 'Slower',
+			icon: 'slower',
+			text: `SLOWER ${v('speed')}`,
+			size: 'auto',
+			actions: [act('speed_step', { direction: 'slower' })],
+			feedbacks: [offline],
+		}),
+		button('speed_display', {
+			name: 'Speed (display only)',
+			icon: 'speed',
+			text: `SPEED ${v('speed')}`,
+			feedbacks: [offline],
+			bgcolor: SHOW,
+		}),
+		button('nudge_up', {
+			name: 'Nudge up',
+			icon: 'nudge_up',
+			text: 'NUDGE UP',
+			size: '10',
+			actions: [act('nudge', { direction: 'up' })],
+			feedbacks: [offline],
+		}),
+		button('nudge_down', {
+			name: 'Nudge down',
+			icon: 'nudge_down',
+			text: 'NUDGE DOWN',
+			size: '10',
+			actions: [act('nudge', { direction: 'down' })],
+			feedbacks: [offline],
+		}),
+		button('top', {
+			name: 'Back to the top of the notes',
+			icon: 'top',
+			text: 'TOP',
+			actions: [act('top')],
+			feedbacks: [offline],
+		}),
 	])
 
 	section('powerpoint', 'PowerPoint', 'Slides, builds and the PowerPoint link', [
-		button(
-			'next',
-			'Next (click)',
-			`NEXT ▶\\n${v('slide_text')}`,
-			[act('slide', { direction: 'next' })],
-			[lit('last_slide', AMBER, BLACK)],
-			BLUE,
-		),
-		button(
-			'previous',
-			'Previous (click)',
-			`◀ PREV\\n${v('slide_text')}`,
-			[act('slide', { direction: 'previous' })],
-			[],
-			BLUE,
-		),
-		button('goto_first', 'Go to slide 1', 'GO TO\\nSLIDE 1', [act('goto', { slide: 1 })]),
-		button(
-			'slide_info',
-			'Slide and slides left',
-			`SLIDE\\n${v('slide_text')}\\n${v('slides_remaining')} left`,
-			[],
-			[lit('last_slide', AMBER, BLACK)],
-			BLACK,
-		),
-		button(
-			'builds_info',
-			'Builds left on this slide',
-			`BUILDS\\n${v('builds')} / ${v('builds_total')}`,
-			[],
-			[lit('builds_left', AMBER, BLACK)],
-			BLACK,
-		),
-		button(
-			'ppt_status',
-			'PowerPoint link and focus',
-			`PPT\\n${v('powerpoint')}\\nFocus ${v('powerpoint_focus')}`,
-			[],
-			[lit('powerpoint_problem', RED), lit('powerpoint_not_focus', AMBER, BLACK), lit('disconnected', BLACK, 0x808080)],
-			GREEN,
-			'7',
-		),
-		button(
-			'video_info',
-			'Video time left',
-			`VIDEO\\n${v('video_remaining')}`,
-			[],
-			[lit('video_playing', GREEN)],
-			BLACK,
-		),
+		button('next', {
+			name: 'Next (one click, like a clicker)',
+			icon: 'next',
+			text: `${v('slide_text')}`,
+			actions: [act('slide', { direction: 'next' })],
+			feedbacks: [lit('last_slide', AMBER), offline],
+			bgcolor: BLUE,
+		}),
+		button('previous', {
+			name: 'Previous (one click back)',
+			icon: 'previous',
+			text: `${v('slide_text')}`,
+			actions: [act('slide', { direction: 'previous' })],
+			feedbacks: [offline],
+			bgcolor: BLUE,
+		}),
+		button('goto_first', {
+			name: 'Go to slide 1',
+			icon: 'goto',
+			text: 'SLIDE 1',
+			actions: [act('goto', { slide: 1 })],
+			feedbacks: [lit('slide_is', GREEN, undefined, { slide: 1 }), offline],
+		}),
+		button('slide_info', {
+			name: 'Slide and slides left (display only)',
+			text: `${v('slide_text')}\\n${v('slides_remaining')} LEFT`,
+			feedbacks: [lit('last_slide', AMBER), offline],
+			bgcolor: SHOW,
+			size: 'auto',
+		}),
+		button('builds_info', {
+			name: 'Builds on this slide (display only)',
+			text: `BUILD ${v('builds')}/${v('builds_total')}`,
+			feedbacks: [lit('builds_left', AMBER), offline],
+			bgcolor: SHOW,
+		}),
+		button('ppt_status', {
+			name: 'PowerPoint link and focus (display only)',
+			text: `${v('powerpoint_status')}`,
+			// Shrinks to fit, so CONNECTED and a second EDIT MODE line stay whole.
+			size: 'auto',
+			// Later feedbacks win, so a problem (red) shows over "not in focus" (amber).
+			feedbacks: [lit('powerpoint_not_focus', AMBER), lit('powerpoint_problem', RED), offline],
+			bgcolor: GREEN,
+		}),
+		button('video_info', {
+			name: 'Video time left (display only)',
+			text: `${v('video_status')}`,
+			size: '12',
+			feedbacks: [lit('video_playing', GREEN), offline],
+			bgcolor: SHOW,
+		}),
 	])
 
 	section('voice', 'Voice follow', 'Pause and resume following the speaker', [
-		button(
-			'voice_toggle',
-			'Voice follow on / off',
-			`VOICE\\n${v('voice')}`,
-			[act('voice', { mode: 'toggle' })],
-			[lit('voice_listening', GREEN), lit('voice_unsure', AMBER, BLACK), lit('voice_paused', RED)],
-		),
-		button(
-			'voice_on',
-			'Voice follow resume',
-			'VOICE\\nON',
-			[act('voice', { mode: 'on' })],
-			[lit('voice_listening', GREEN)],
-		),
-		button(
-			'voice_off',
-			'Voice follow pause',
-			'VOICE\\nOFF',
-			[act('voice', { mode: 'off' })],
-			[lit('voice_paused', RED)],
-		),
+		button('voice_toggle', {
+			name: 'Voice follow on / off (shows state)',
+			icon: 'mic',
+			text: `${v('voice')}`,
+			actions: [act('voice', { mode: 'toggle' })],
+			feedbacks: [lit('voice_listening', GREEN), lit('voice_unsure', AMBER), lit('voice_paused', RED), offline],
+			bgcolor: PURPLE,
+		}),
+		button('voice_on', {
+			name: 'Voice follow resume',
+			icon: 'mic',
+			text: 'VOICE ON',
+			actions: [act('voice', { mode: 'on' })],
+			feedbacks: [lit('voice_listening', GREEN), offline],
+			bgcolor: PURPLE,
+		}),
+		button('voice_off', {
+			name: 'Voice follow pause',
+			icon: 'mic_off',
+			text: 'VOICE OFF',
+			actions: [act('voice', { mode: 'off' })],
+			feedbacks: [lit('voice_paused', RED), offline],
+			bgcolor: PURPLE,
+		}),
 	])
 
 	section('text', 'Text', 'Text size', [
-		button('text_bigger', 'Text bigger', `TEXT +\\n${v('text_size')}`, [act('text_step', { direction: 'bigger' })]),
-		button('text_smaller', 'Text smaller', `TEXT -\\n${v('text_size')}`, [act('text_step', { direction: 'smaller' })]),
+		button('text_bigger', {
+			name: 'Text bigger',
+			icon: 'text_bigger',
+			text: `${v('text_size')}`,
+			actions: [act('text_step', { direction: 'bigger' })],
+			feedbacks: [offline],
+			bgcolor: GREY,
+		}),
+		button('text_smaller', {
+			name: 'Text smaller',
+			icon: 'text_smaller',
+			text: `${v('text_size')}`,
+			actions: [act('text_step', { direction: 'smaller' })],
+			feedbacks: [offline],
+			bgcolor: GREY,
+		}),
 	])
 
 	const presetButtons = []
-	for (let n = 1; n <= 8; n++) {
-		presetButtons.push(button(`preset_${n}`, `Load preset ${n}`, `PRESET\\n${n}`, [act('preset', { number: n })]))
+	for (let n = 1; n <= 10; n++) {
+		presetButtons.push(
+			button(`preset_${n}`, {
+				name: `Load preset ${n}`,
+				icon: 'preset',
+				text: `PRESET\\n${n}`,
+				size: '12',
+				actions: [act('preset', { number: n })],
+				feedbacks: [offline],
+				bgcolor: TEAL,
+			}),
+		)
 	}
-	presetButtons.push(button('preset_name', 'Loaded preset name', `${v('preset')}`, [], [], BLACK, 'auto'))
+	presetButtons.push(
+		button('preset_name', {
+			name: 'Loaded preset name (display only)',
+			text: `${v('preset')}`,
+			feedbacks: [offline],
+			bgcolor: SHOW,
+			size: 'auto',
+		}),
+	)
 	section('presets', 'Presets', 'Load saved speakers / layouts by their number in the list', presetButtons)
 
 	section('window', 'Window', 'Top bar, keep on top, full screen and settings', [
-		button('bar', 'Top bar show / hide', 'TOP\\nBAR', [act('bar')], [lit('bar', GREEN)]),
-		button('ontop', 'Keep on top', 'ON\\nTOP', [act('ontop', { mode: 'toggle' })], [lit('on_top', GREEN)]),
-		button(
-			'fullscreen',
-			'Full screen',
-			'FULL\\nSCREEN',
-			[act('fullscreen', { mode: 'toggle' })],
-			[lit('fullscreen', GREEN)],
-		),
-		button('settings', 'Settings open / close', 'SETTINGS', [act('settings')], [lit('settings_open', AMBER, BLACK)]),
-		button(
-			'connection',
-			'Connection to OpenPrompterPPT',
-			`OPPPT\\n${v('connected')}`,
-			[],
-			[lit('connected', GREEN), lit('disconnected', RED)],
-			BLACK,
-		),
+		button('bar', {
+			name: 'Top bar show / hide',
+			icon: 'bar',
+			text: 'TOP BAR',
+			actions: [act('bar')],
+			feedbacks: [lit('bar', GREEN), offline],
+			bgcolor: GREY,
+		}),
+		button('ontop', {
+			name: 'Keep on top',
+			icon: 'ontop',
+			text: 'ON TOP',
+			actions: [act('ontop', { mode: 'toggle' })],
+			feedbacks: [lit('on_top', GREEN), offline],
+			bgcolor: GREY,
+		}),
+		button('fullscreen', {
+			name: 'Full screen',
+			icon: 'fullscreen',
+			text: 'FULL',
+			actions: [act('fullscreen', { mode: 'toggle' })],
+			feedbacks: [lit('fullscreen', GREEN), offline],
+			bgcolor: GREY,
+		}),
+		button('settings', {
+			name: 'Settings open / close',
+			icon: 'settings',
+			text: 'SETTINGS',
+			actions: [act('settings')],
+			feedbacks: [lit('settings_open', AMBER), offline],
+			bgcolor: GREY,
+		}),
+		button('connection', {
+			name: 'Connection to OpenPrompterPPT (display only)',
+			icon: 'link',
+			text: 'OPPPT',
+			size: '12',
+			feedbacks: [lit('connected', GREEN), lit('disconnected', RED)],
+			bgcolor: SHOW,
+		}),
 	])
 
 	self.setPresetDefinitions(sections, presets)

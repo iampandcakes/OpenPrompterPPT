@@ -4,15 +4,21 @@ Controls OpenPrompterPPT (the PowerPoint presenter-notes teleprompter) over OSC,
 
 ### Setup
 
-1. In OpenPrompterPPT, check the OSC port under **Settings > Network**, in the Companion (OSC) part (9000 unless you changed it).
+1. In OpenPrompterPPT, check the OSC port under **Settings > Network**, in the Companion (OSC) part (9000 unless you changed it). It is not the "OpenPrompterPPT link" port, which is for linking two laptops.
 2. Add this connection in Companion and enter:
    - **OpenPrompterPPT computer address**: `127.0.0.1` if it runs on this computer, otherwise that computer's IP address.
    - **OSC port**: the port from step 1.
 3. The connection turns green once OpenPrompterPPT replies. Drag buttons from the **Presets** tab.
 
+Actions, feedbacks and presets only appear once this connection has been added and enabled.
+
 If the connection stays red: check OpenPrompterPPT is running, the address and port are right, and (for another computer) that Windows Firewall allows OpenPrompterPPT on private networks.
 
 On a two-laptop setup, point Companion at the laptop you want to control. Slide commands sent to the display laptop are passed on to the host.
+
+### Preset colours and labels
+
+The **Preset buttons** settings on this connection set the colours the presets use, and **Labels on plain buttons** can be turned off for icon-only buttons. They change new buttons dragged from the Presets tab, not buttons already on a page.
 
 ### Actions
 
@@ -30,7 +36,7 @@ Playing / paused, speed is, PowerPoint connected / problem / in focus, slideshow
 
 ### Variables
 
-`connected`, `scrolling`, `speed`, `slide`, `slides_total`, `slide_text`, `slides_remaining`, `builds`, `builds_total`, `builds_remaining`, `mode`, `powerpoint`, `powerpoint_focus`, `voice`, `voice_follow`, `text_size`, `preset`, `video_position`, `video_length`, `video_remaining`, `on_top`, `fullscreen`, `top_bar`, `role`, `version`.
+`connected`, `scrolling`, `speed`, `slide`, `slides_total`, `slide_text`, `slides_remaining`, `builds`, `builds_total`, `builds_remaining`, `mode`, `powerpoint`, `powerpoint_focus`, `powerpoint_status`, `voice`, `voice_follow`, `text_size`, `preset`, `video_position`, `video_length`, `video_remaining`, `video_status`, `on_top`, `fullscreen`, `top_bar`, `role`, `version`.
 
 Use them in button text as `$(opppt:slide_text)` (replace `opppt` with your connection's label).
 

@@ -26,11 +26,17 @@ test('reads a status reply and turns it into variables', () => {
 	const json = JSON.stringify({ playing: true, speed: 9, slide: 3, total: 12, builds: 1, buildsTotal: 4, mode: 'show' })
 	const message = decodeMessage(encodeMessage('/opppt/status', [{ type: 's', value: json }]))
 	const values = variableValuesFrom(JSON.parse(message.args[0]), true)
-	assert.equal(values.scrolling, 'Playing')
+	assert.equal(values.scrolling, 'PLAYING')
 	assert.equal(values.slide_text, '3 / 12')
 	assert.equal(values.slides_remaining, 9)
 	assert.equal(values.builds_remaining, 3)
-	assert.equal(values.mode, 'Slideshow')
+	assert.equal(values.mode, 'SLIDESHOW')
+})
+
+test('PowerPoint status adds EDIT MODE only outside a slideshow', () => {
+	assert.equal(variableValuesFrom({ connection: 'ok', mode: 'show' }, true).powerpoint_status, 'CONNECTED')
+	assert.equal(variableValuesFrom({ connection: 'ok', mode: 'edit' }, true).powerpoint_status, 'CONNECTED\nEDIT MODE')
+	assert.equal(variableValuesFrom({ connection: 'noDeck', mode: '' }, true).powerpoint_status, 'NO DECK OPEN')
 })
 
 test('ignores junk', () => {

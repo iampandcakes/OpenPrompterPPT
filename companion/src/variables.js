@@ -15,6 +15,7 @@ export function UpdateVariableDefinitions(self) {
 		mode: { name: 'PowerPoint mode (Slideshow / Edit)' },
 		powerpoint: { name: 'PowerPoint link (Connected / Not running / No deck / Lost)' },
 		powerpoint_focus: { name: 'PowerPoint in focus (Yes / No)' },
+		powerpoint_status: { name: 'PowerPoint link, with EDIT MODE on a second line when not in a slideshow' },
 		voice: { name: 'Voice follow (Off / Listening / Paused ...)' },
 		voice_follow: { name: 'Voice follow match (Following / Unsure / Waiting ...)' },
 		text_size: { name: 'Text size (pixels)' },
@@ -22,6 +23,7 @@ export function UpdateVariableDefinitions(self) {
 		video_position: { name: 'Video time played (m:ss)' },
 		video_length: { name: 'Video length (m:ss)' },
 		video_remaining: { name: 'Video time left (m:ss)' },
+		video_status: { name: 'Video time left, or NOT PLAYING with no video' },
 		on_top: { name: 'Keep on top (On / Off)' },
 		fullscreen: { name: 'Full screen (On / Off)' },
 		top_bar: { name: 'Top bar (Shown / Hidden)' },
@@ -52,8 +54,16 @@ const POWERPOINT_TEXT = {
 	lost: 'Lost',
 }
 
-/** Turns OpenPrompterPPT's status into variable values. */
+/** Turns OpenPrompterPPT's status into variable values, in capitals to match the button labels. */
 export function variableValuesFrom(s, connected) {
+	const values = valuesFrom(s, connected)
+	for (const [key, value] of Object.entries(values)) {
+		if (typeof value === 'string') values[key] = value.toUpperCase()
+	}
+	return values
+}
+
+function valuesFrom(s, connected) {
 	if (!connected) {
 		return {
 			connected: 'No',
@@ -69,6 +79,7 @@ export function variableValuesFrom(s, connected) {
 			mode: '',
 			powerpoint: '',
 			powerpoint_focus: '',
+			powerpoint_status: '',
 			voice: '',
 			voice_follow: '',
 			text_size: '',
@@ -76,6 +87,7 @@ export function variableValuesFrom(s, connected) {
 			video_position: '',
 			video_length: '',
 			video_remaining: '',
+			video_status: '',
 			on_top: '',
 			fullscreen: '',
 			top_bar: '',
@@ -108,6 +120,10 @@ export function variableValuesFrom(s, connected) {
 		mode: s.mode === 'show' ? 'Slideshow' : capitalise(s.mode),
 		powerpoint: POWERPOINT_TEXT[s.connection] ?? String(s.connection || ''),
 		powerpoint_focus: yesNo(s.pptFocused),
+		// A slideshow is the normal state, so only edit mode is called out.
+		powerpoint_status:
+			(POWERPOINT_TEXT[s.connection] ?? String(s.connection || '')) +
+			(s.connection === 'ok' && s.mode === 'edit' ? '\nEdit mode' : ''),
 		voice,
 		voice_follow: s.voiceFollow && !s.voicePaused ? capitalise(s.followState) : '',
 		text_size: Number(s.textSize) || '',
@@ -115,6 +131,7 @@ export function variableValuesFrom(s, connected) {
 		video_position: s.videoPresent ? mmss(s.videoPosition) : '',
 		video_length: s.videoPresent ? mmss(s.videoLength) : '',
 		video_remaining: s.videoPresent ? mmss((Number(s.videoLength) || 0) - (Number(s.videoPosition) || 0)) : '',
+		video_status: s.videoPresent ? mmss((Number(s.videoLength) || 0) - (Number(s.videoPosition) || 0)) : 'NOT PLAYING',
 		on_top: onOff(s.onTop),
 		fullscreen: onOff(s.fullscreen),
 		top_bar: s.bar ? 'Shown' : 'Hidden',

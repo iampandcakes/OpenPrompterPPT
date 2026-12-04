@@ -4,3 +4,6 @@ package-lock.json
 /*.tgz
 DEBUG-*
 /.yarn
+/icon-preview
+/icon-preview.png
+/icons/noun-project/
