@@ -59,6 +59,12 @@ Any other OSC sender can use the same messages, for example to show status in an
 
 Companion on another computer works the same way: enter the OpenPrompterPPT computer's IP address. Windows Firewall must allow OpenPrompterPPT on the network (UDP, the OSC port). The status reply goes back through the same port, so nothing extra needs opening on the Companion side.
 
+## Two-laptop setups
+
+Point Companion at the **display** laptop (the one showing the prompter), using that laptop's address and OSC port. It gets the host's PowerPoint state (slide, notes, builds, video, link and focus) and runs the scrolling itself, so one connection covers everything. Slide commands are passed on to the host.
+
+Scrolling, speed and play / pause changed on the host laptop do not reach the display laptop: whoever runs the prompter controls the scrolling.
+
 ## Checking the module
 
 ```
