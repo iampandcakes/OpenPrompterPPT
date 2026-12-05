@@ -121,9 +121,12 @@ function valuesFrom(s, connected) {
 		powerpoint: POWERPOINT_TEXT[s.connection] ?? String(s.connection || ''),
 		powerpoint_focus: yesNo(s.pptFocused),
 		// A slideshow is the normal state, so only edit mode is called out.
+		// A Word / PDF document can be open in place of PowerPoint.
 		powerpoint_status:
-			(POWERPOINT_TEXT[s.connection] ?? String(s.connection || '')) +
-			(s.connection === 'ok' && s.mode === 'edit' ? '\nEdit mode' : ''),
+			s.mode === 'document'
+				? 'Document'
+				: (POWERPOINT_TEXT[s.connection] ?? String(s.connection || '')) +
+					(s.connection === 'ok' && s.mode === 'edit' ? '\nEdit mode' : ''),
 		voice,
 		voice_follow: s.voiceFollow && !s.voicePaused ? capitalise(s.followState) : '',
 		text_size: Number(s.textSize) || '',

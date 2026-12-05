@@ -37,6 +37,7 @@ test('PowerPoint status adds EDIT MODE only outside a slideshow', () => {
 	assert.equal(variableValuesFrom({ connection: 'ok', mode: 'show' }, true).powerpoint_status, 'CONNECTED')
 	assert.equal(variableValuesFrom({ connection: 'ok', mode: 'edit' }, true).powerpoint_status, 'CONNECTED\nEDIT MODE')
 	assert.equal(variableValuesFrom({ connection: 'noDeck', mode: '' }, true).powerpoint_status, 'NO DECK OPEN')
+	assert.equal(variableValuesFrom({ connection: 'ok', mode: 'document' }, true).powerpoint_status, 'DOCUMENT')
 })
 
 test('ignores junk', () => {

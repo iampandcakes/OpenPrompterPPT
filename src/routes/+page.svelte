@@ -2,6 +2,7 @@
   import { onMount, tick } from "svelte";
   import { listen, emit } from "@tauri-apps/api/event";
   import { invoke } from "@tauri-apps/api/core";
+  import { getCurrentWebview } from "@tauri-apps/api/webview";
   import {
     DEFAULTS,
     fontStack,
@@ -28,6 +29,8 @@
     bullet: boolean;
     level: number;
     runs: Run[];
+    // A page or section break in a Word / PDF document: a thin line, with an optional label.
+    divider?: string;
   };
 
   let s: Settings = { ...DEFAULTS };
@@ -66,12 +69,44 @@
   // A short message when a preset loads, such as "Preset: Speaker one".
   let toast = "";
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
-  function showToast(text: string) {
+  function showToast(text: string, ms = 2500) {
     toast = text;
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       toast = "";
-    }, 2500);
+    }, ms);
+  }
+
+  // A Word or PDF document in place of PowerPoint (see src-tauri/src/docsource.rs).
+  let docName = ""; // the open document's file name, or "" when following PowerPoint
+  let docMenu = false;
+  let dropHint = false;
+  let recent: { path: string; name: string; exists: boolean }[] = [];
+
+  async function toggleDocMenu(event: MouseEvent) {
+    event.stopPropagation();
+    docMenu = !docMenu;
+    if (docMenu) {
+      recent = await invoke<typeof recent>("recent_documents").catch(() => []);
+    }
+  }
+
+  async function openDocument(path?: string) {
+    docMenu = false;
+    try {
+      const name = path
+        ? await invoke<string>("open_document", { path })
+        : await invoke<string | null>("pick_document");
+      if (name) showToast("Opened " + name);
+    } catch (e) {
+      showToast(String(e), 6000);
+    }
+  }
+
+  async function closeDocument() {
+    docMenu = false;
+    await invoke("close_document").catch(() => {});
+    showToast("Back to PowerPoint");
   }
 
   // The text of the current slide's notes, and of the next slide's notes.
@@ -528,7 +563,7 @@
 
   // Show the large "not in focus" warning?
   $: focusWarningShown =
-    s.focusWarning !== "off" && connection === "ok" && focusKnown && !pptFocused;
+    s.focusWarning !== "off" && connection === "ok" && focusKnown && !pptFocused && mode !== "document";
 
   function openSettings() {
     invoke("open_settings_window");
@@ -577,6 +612,10 @@
   function toHtml(list: Paragraph[]): string {
     const out: string[] = [];
     for (const p of list) {
+      if (p.divider !== undefined) {
+        out.push("<div class='doc-divider'>" + esc(p.divider) + "</div>");
+        continue;
+      }
       const indent = (p.level - 1) * 1.5;
       out.push("<div class='para' style='margin-left:" + indent + "em'>");
       if (p.bullet) out.push("<span class='dot'>•</span>");
@@ -595,7 +634,8 @@
   function nextBlockHtml(): string {
     if (s.lookAheadMode !== "inline") return "";
     if (!ahead) {
-      return "<div class='next-block'><div class='next-divider'>End of notes</div></div>";
+      const end = mode === "document" ? "End of document" : "End of notes";
+      return "<div class='next-block'><div class='next-divider'>" + end + "</div></div>";
     }
     return (
       "<div class='next-block'>" +
@@ -687,6 +727,7 @@
       slide = data.slide;
       total = data.total;
       mode = data.mode;
+      docName = data.mode === "document" ? String(data.document ?? "") : "";
       current = listFrom(data.paragraphs, data.notes ?? "");
 
       if (data.next) {
@@ -774,6 +815,14 @@
 
     const unlisteners = [
       listen<string>("bridge-event", handleBridge),
+      // Drop a Word or PDF file on the window to open it.
+      getCurrentWebview().onDragDropEvent((event) => {
+        const kind = event.payload.type;
+        dropHint = kind === "enter" || kind === "over";
+        if (kind === "drop" && event.payload.paths.length > 0) {
+          openDocument(event.payload.paths[0]);
+        }
+      }),
       listen<string>("control", handleControl),
       listen<unknown>("voice-status", handleVoiceStatus),
       listen<unknown>("voice-text", handleVoiceText),
@@ -868,6 +917,7 @@
       slide,
       total,
       mode,
+      document: docName,
       builds: clicksIndex,
       buildsTotal: clicksCount,
       connection,
@@ -951,7 +1001,7 @@
             {/if}
             <span class="info-slide mode-text">{mode ? capitalise(mode) + " Mode" : ""}</span>
           </span>
-          {#if s.showFocusIndicator}
+          {#if s.showFocusIndicator && mode !== "document"}
             <span
               class="focus focus-cell keep"
               class:in-focus={pptFocused}
@@ -973,6 +1023,8 @@
       <div class="middle">
         {#if status}
           <span class="info-slide status-text">{status}</span>
+        {:else if mode === "document"}
+          <span class="slide-big info-slide keep doc-name" title={docName}>{docName}</span>
         {:else}
           <span class="slide-big info-slide keep">SLIDE {slide} of {total}</span>
         {/if}
@@ -992,6 +1044,24 @@
             {#if onTop}&middot; On-Top{/if}
             &middot;
           </span>
+          <span class="doc-menu-wrap">
+            <button class="link" on:click={toggleDocMenu}>{docName ? "Document" : "Open"}</button>
+            {#if docMenu}
+              <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
+              <div class="doc-menu" on:click|stopPropagation>
+                <button on:click={() => openDocument()}>Open Word or PDF...</button>
+                {#each recent as r (r.path)}
+                  <button disabled={!r.exists} title={r.path} on:click={() => openDocument(r.path)}>
+                    {r.name}{r.exists ? "" : " (missing)"}
+                  </button>
+                {/each}
+                {#if docName}
+                  <button class="doc-close" on:click={closeDocument}>Close document, back to PowerPoint</button>
+                {/if}
+              </div>
+            {/if}
+          </span>
+          <span class="ctl-text">&middot;</span>
           <button class="link" on:click={openSettings}>Settings</button>
         </span>
         <span class="line preset-name keep">{s.showPresetName && presetName ? presetName : ""}</span>
@@ -1048,7 +1118,7 @@
     {/if}
   </div>
 
-  {#if s.lookAheadMode === "strip" && slide > 0}
+  {#if s.lookAheadMode === "strip" && slide > 0 && mode !== "document"}
     <div class="lookahead">
       <div class="lookahead-title">
         {#if ahead}Next &middot; Slide {ahead.slide}{:else}Last slide{/if}
@@ -1062,7 +1132,11 @@
   {#if toast}
     <div class="toast">{toast}</div>
   {/if}
+  {#if dropHint}
+    <div class="drop-hint">Drop a Word (.docx) or PDF file to open it</div>
+  {/if}
 </main>
+<svelte:window on:click={() => (docMenu = false)} on:keydown={(e) => e.key === "Escape" && (docMenu = false)} />
 
 <style>
   :global(html),
@@ -1285,6 +1359,74 @@
     background: rgba(130, 40, 25, 0.92);
     color: #ffc4b4;
   }
+  .doc-menu-wrap {
+    position: relative;
+  }
+  .doc-menu {
+    position: absolute;
+    right: -0.6rem;
+    top: 1.6em;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    min-width: 16rem;
+    max-width: 28rem;
+    padding: 0.3rem;
+    background: #2a2a2a;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 0.5rem;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+    font-family: sans-serif;
+    font-size: 0.95rem;
+  }
+  .doc-menu button {
+    padding: 0.45rem 0.7rem;
+    background: none;
+    border: none;
+    border-radius: 0.35rem;
+    color: #ffffff;
+    font: inherit;
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+  }
+  .doc-menu button:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.12);
+  }
+  .doc-menu button:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .doc-menu .doc-close {
+    margin-top: 0.25rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 0 0 0.35rem 0.35rem;
+  }
+  .doc-name {
+    display: inline-block;
+    max-width: 40vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
+  }
+  .drop-hint {
+    position: fixed;
+    inset: 1rem;
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 3px dashed rgba(255, 255, 255, 0.6);
+    border-radius: 1rem;
+    background: rgba(0, 0, 0, 0.6);
+    color: #ffffff;
+    font-family: sans-serif;
+    font-size: 1.6rem;
+    pointer-events: none;
+  }
   .toast {
     position: fixed;
     left: 50%;
@@ -1439,6 +1581,15 @@
   .notes :global(.next-block) {
     margin-top: 0.8em;
     opacity: var(--next-opacity, 0.45);
+  }
+  .notes :global(.doc-divider) {
+    margin: 0.5em 0 0.9em;
+    padding-top: 0.3em;
+    border-top: 1px solid currentColor;
+    opacity: 0.5;
+    font-size: 0.45em;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
   }
   .notes :global(.next-divider) {
     margin: 0.6em 0 0.8em;

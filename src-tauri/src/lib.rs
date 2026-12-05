@@ -3,6 +3,8 @@
 #![allow(non_snake_case)]
 
 pub mod audio;
+mod docsource;
+mod document;
 mod network;
 mod secure;
 mod installer;
@@ -1045,6 +1047,10 @@ fn send_control(app: &AppHandle, command: &str) {
     // Slide commands go to PowerPoint, through the bridge.
     // "slide:goto:5" becomes the bridge command "goto 5".
     if let Some(rest) = command.strip_prefix("slide:") {
+        if docsource::is_open() {
+            // A document has no slides to move between.
+            return;
+        }
         if network::is_display() {
             // This laptop has no PowerPoint. The host laptop does the work.
             network::send_command(command);
@@ -1669,7 +1675,8 @@ fn run_bridge_once(app: &AppHandle) {
             match event {
                 CommandEvent::Stdout(line) => {
                     let text = String::from_utf8_lossy(&line).trim().to_string();
-                    if !text.is_empty() {
+                    // While a document is open, PowerPoint's lines are held back.
+                    if !text.is_empty() && docsource::bridge_line(&text) {
                         // A host laptop also passes this on to its displays.
                         network::broadcast(&text);
                         let _ = app.emit("bridge-event", text);
@@ -1754,7 +1761,12 @@ fn start_network(app: AppHandle) {
         event: std::sync::Arc::new(move |name, payload| {
             let _ = hooks_app.emit(name, payload.to_string());
         }),
-        bridge_command: std::sync::Arc::new(|line| send_to_bridge(line)),
+        bridge_command: std::sync::Arc::new(|line| {
+            // Slide commands from a display mean nothing while a document is open.
+            if !docsource::is_open() {
+                send_to_bridge(line)
+            }
+        }),
         stop_bridge: std::sync::Arc::new(stop_bridge),
     };
     let config_app = app.clone();
@@ -2087,6 +2099,7 @@ pub fn run() {
             }
             start_network(app.handle().clone());
             start_bridge(app.handle().clone());
+            docsource::start(app.handle().clone());
             start_hotkeys(app.handle());
             start_osc(app.handle().clone());
             start_voice(app.handle().clone());
@@ -2128,7 +2141,12 @@ pub fn run() {
             open_recordings_folder,
             export_json,
             import_json,
-            set_remote_status
+            set_remote_status,
+            docsource::open_document,
+            docsource::pick_document,
+            docsource::close_document,
+            docsource::recent_documents,
+            docsource::current_document
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -5,6 +5,7 @@ A teleprompter for PowerPoint on Windows. It shows the presenter notes of the cu
 ## What it does
 
 - Shows the notes for the slide that is on screen, and follows PowerPoint as you click through, builds included.
+- Reads a Word (.docx) or PDF script instead, as one continuous scroll: click **Open** in the top bar, or drop the file on the window. It updates when the file is saved again.
 - Scrolls at a speed you set, or follows the speaker's voice (offline, nothing leaves the computer). See [docs/VOICE-FOLLOW.md](docs/VOICE-FOLLOW.md).
 - Two laptops: one runs PowerPoint, the other shows the notes. See [docs/TWO-LAPTOPS.md](docs/TWO-LAPTOPS.md).
 - Bitfocus Companion and OSC control, with live status on the buttons. See [docs/COMPANION.md](docs/COMPANION.md).
