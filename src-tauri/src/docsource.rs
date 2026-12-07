@@ -20,7 +20,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{config_folder, document, lock, network, read_json_file, write_json_file};
 
@@ -116,10 +116,13 @@ pub async fn pick_document(app: AppHandle) -> Result<Option<String>, String> {
     if network::is_display() {
         return open_document(app, String::new()).map(Some);
     }
-    let picked = app
-        .dialog()
-        .file()
-        .set_title("Open a script")
+    let mut dialog = app.dialog().file().set_title("Open a script");
+    // Tied to the teleprompter window, so it opens in front of it even when
+    // the teleprompter is kept on top.
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&window);
+    }
+    let picked = dialog
         .add_filter("Word or PDF", &["docx", "pdf"])
         .blocking_pick_file();
     let path = match picked {
@@ -143,6 +146,43 @@ pub fn close_document(app: AppHandle) {
     for (_, line) in lines {
         send(&app, &line);
     }
+}
+
+/// A Companion / OSC command: "document:close", "document:toggle" (close
+/// the script, or open the newest recent one) or "document:recent:N" (1 is
+/// the newest). Only recent files, never a path, so a button cannot open
+/// any file on the computer. The result is shown on the teleprompter.
+pub fn run_command(app: &AppHandle, command: &str) {
+    let result = match command {
+        "document:close" => Ok(close_with_message(app)),
+        "document:toggle" if is_open() => Ok(close_with_message(app)),
+        "document:toggle" => open_recent(app, 1),
+        _ => match command.strip_prefix("document:recent:").and_then(|n| n.parse().ok()) {
+            Some(number) => open_recent(app, number),
+            None => return,
+        },
+    };
+    let (text, error) = match result {
+        Ok(text) => (text, false),
+        Err(text) => (text, true),
+    };
+    let _ = app.emit("document-message", serde_json::json!({ "text": text, "error": error }));
+}
+
+fn close_with_message(app: &AppHandle) -> String {
+    if !is_open() {
+        return "No document is open".into();
+    }
+    close_document(app.clone());
+    "Back to PowerPoint".into()
+}
+
+fn open_recent(app: &AppHandle, number: usize) -> Result<String, String> {
+    let path = read_recent(app)
+        .into_iter()
+        .nth(number.saturating_sub(1))
+        .ok_or_else(|| format!("There is no recent document {number}"))?;
+    open_document(app.clone(), path).map(|name| format!("Opened {name}"))
 }
 
 #[derive(Serialize)]

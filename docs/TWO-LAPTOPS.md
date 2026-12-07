@@ -35,3 +35,6 @@ One laptop runs PowerPoint (the **host**). Another shows the notes (the **displa
 
 ## Port
 The default is 9100 (TCP). Change it in Settings > Network if something else uses it.
+
+## Trying it on one computer
+See [TESTING-ON-ONE-LAPTOP.md](TESTING-ON-ONE-LAPTOP.md) to run a host and a display side by side while developing.

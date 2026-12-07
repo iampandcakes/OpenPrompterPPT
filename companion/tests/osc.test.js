@@ -44,3 +44,12 @@ test('ignores junk', () => {
 	assert.equal(decodeMessage(Buffer.from('hello')), null)
 	assert.equal(decodeMessage(Buffer.alloc(0)), null)
 })
+
+test('script variables show the open document and what the button does next', () => {
+	const open = variableValuesFrom({ connection: 'ok', mode: 'document', document: 'Talk.docx' }, true)
+	assert.equal(open.document, 'TALK.DOCX')
+	assert.equal(open.document_toggle, 'BACK TO\nPOWERPOINT')
+	const closed = variableValuesFrom({ connection: 'ok', mode: 'show', document: '' }, true)
+	assert.equal(closed.document, '')
+	assert.equal(closed.document_toggle, 'OPEN\nSCRIPT')
+})

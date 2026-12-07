@@ -67,6 +67,7 @@ export type Settings = {
   showConnectionLight: boolean; // the coloured dot showing the PowerPoint link
   showPresetName: boolean; // the name of the loaded preset, under the Settings link
   keepOnTop: boolean; // the teleprompter window stays on top of other windows
+  allowCapture: boolean; // let screenshots, recordings and screen sharing see the windows
   showFocusIndicator: boolean; // shows whether PowerPoint is the window in focus
   focusWarning: "off" | "top" | "bottom"; // a large bar over the notes when PowerPoint is not in focus
   focusWarningScale: number; // percent
@@ -168,6 +169,7 @@ export const DEFAULTS: Settings = {
   showConnectionLight: true,
   showPresetName: false,
   keepOnTop: true,
+  allowCapture: false,
   showFocusIndicator: false,
   focusWarning: "off",
   focusWarningScale: 100,
@@ -193,6 +195,7 @@ export const DEFAULTS: Settings = {
     "mirrorX",
     "mirrorY",
     "keepOnTop",
+    "allowCapture",
     "showPresetName",
     "settingsOnTop",
     "mirrorSettingsWindow",
@@ -267,6 +270,7 @@ export const SETTING_LABELS: Record<keyof Settings, string> = {
   showConnectionLight: "Show the connection light",
   showPresetName: "Show the preset name",
   keepOnTop: "Keep the teleprompter on top",
+  allowCapture: "Show in screenshots and screen sharing",
   showFocusIndicator: "Show whether PowerPoint is in focus",
   focusWarning: "Large PowerPoint not in focus warning",
   focusWarningScale: "Focus warning size",

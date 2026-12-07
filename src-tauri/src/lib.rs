@@ -27,12 +27,6 @@ use tauri_plugin_shell::{
     ShellExt,
 };
 
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-#[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
-}
-
 // ---------------------------------------------------------------------
 // Settings
 //
@@ -187,7 +181,7 @@ fn open_settings(app: &AppHandle) {
         )
         .title("Teleprompter settings")
         .always_on_top(false)
-        .content_protected(true);
+        .content_protected(!allow_capture(&read_settings(&app)));
 
         builder = match settings_placement(&app) {
             Some((x, y, height)) => builder.inner_size(SETTINGS_WIDTH, height).position(x, y),
@@ -1043,6 +1037,21 @@ async fn import_json(app: AppHandle, kind: String) -> Result<String, String> {
 
 static ON_TOP: AtomicBool = AtomicBool::new(true);
 
+// Opens or closes a Word / PDF script (a Companion button). A display laptop
+// asks the host, which has the files.
+fn document_control(app: &AppHandle, command: &str) {
+    if network::is_display() {
+        if !network::send_command(command) {
+            let _ = app.emit(
+                "document-message",
+                serde_json::json!({ "text": "Not connected to the host laptop", "error": true }),
+            );
+        }
+        return;
+    }
+    docsource::run_command(app, command);
+}
+
 fn send_control(app: &AppHandle, command: &str) {
     // Slide commands go to PowerPoint, through the bridge.
     // "slide:goto:5" becomes the bridge command "goto 5".
@@ -1127,6 +1136,21 @@ fn apply_window_settings(app: &AppHandle) {
         }
         let _ = app.emit("ontop", want);
     }
+    // Windows hides content-protected windows from screenshots, recordings
+    // and screen sharing. Off by default, so the notes stay private.
+    let protect = !allow_capture(&settings);
+    for label in ["main", "settings"] {
+        if let Some(window) = app.get_webview_window(label) {
+            let _ = window.set_content_protected(protect);
+        }
+    }
+}
+
+fn allow_capture(settings: &serde_json::Value) -> bool {
+    settings
+        .get("allowCapture")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
 }
 
 // Run whenever the settings change.
@@ -1542,6 +1566,27 @@ fn handle_osc_message(app: &AppHandle, message: &OscMessage, sender: SocketAddr)
                 send_control(app, &format!("slide:goto:{}", v.round() as i32));
             }
         }
+        // Word / PDF scripts: /prompter/document/close, /prompter/document/toggle,
+        // and /prompter/document/recent 2 (or /prompter/document/recent/2).
+        "document/close" | "document/toggle" => {
+            if value != Some(0.0) {
+                document_control(app, &name.replace('/', ":"));
+            }
+        }
+        _ if name.starts_with("document/recent") => {
+            if value == Some(0.0) && name == "document/recent" {
+                return;
+            }
+            let number = match name.strip_prefix("document/recent/") {
+                Some(rest) => rest.parse::<u32>().ok(),
+                None if name == "document/recent" => Some(value.map(|v| v.round() as u32).unwrap_or(1)),
+                None => None,
+            };
+            match number {
+                Some(n) if n >= 1 => document_control(app, &format!("document:recent:{n}")),
+                _ => eprintln!("osc: unknown command {}", message.addr),
+            }
+        }
         "ontop" => {
             match value {
                 Some(v) if v >= 0.5 => send_control(app, "ontop:on"),
@@ -1767,6 +1812,10 @@ fn start_network(app: AppHandle) {
                 send_to_bridge(line)
             }
         }),
+        document_command: {
+            let app = app.clone();
+            std::sync::Arc::new(move |command| docsource::run_command(&app, command))
+        },
         stop_bridge: std::sync::Arc::new(stop_bridge),
     };
     let config_app = app.clone();
@@ -2106,7 +2155,6 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            greet,
             get_settings,
             save_settings,
             open_settings_window,

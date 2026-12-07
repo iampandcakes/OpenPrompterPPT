@@ -2,7 +2,7 @@
 
 OpenPrompterPPT has its own Companion connection (module), in the `companion` folder. It was built from Bitfocus's official `companion-module-template-js`.
 
-It sends commands over OSC, and OpenPrompterPPT sends its status back, so buttons can light up (playing, voice follow, last slide...) and show text such as the slide number, speed or video time left.
+It sends commands over OSC, and OpenPrompterPPT sends its status back, so buttons can light up (playing, voice follow, last slide...) and show text such as the slide number, speed or video time left. Word and PDF scripts can be opened and closed from it too: see [DOCUMENTS.md](DOCUMENTS.md#companion-and-osc).
 
 ## Installing it in Companion
 
@@ -14,7 +14,7 @@ It sends commands over OSC, and OpenPrompterPPT sends its status back, so button
    npm run package
    ```
 
-   This makes `companion/openprompterppt-0.1.8.tgz`.
+   This makes `companion/openprompterppt-0.1.10.tgz`.
 
 2. In Companion's web page, open **Modules**, choose **Import module package**, and pick that `.tgz` file.
 3. Open **Connections**, add **OpenPrompterPPT**, and enter:
@@ -30,7 +30,7 @@ To update the module, build the new version and import it the same way. Bump `ve
 
 **Colours and labels.** The connection's settings page in Companion has a **Preset buttons** part:
 
-- colours for on, warning, problem, normal buttons, window and text size buttons, voice follow, preset loading, next / previous and display-only buttons
+- colours for on, warning, problem, normal buttons, window and text size buttons, voice follow, preset loading, next / previous, Word / PDF script and display-only buttons
 - **Labels on plain buttons**: turn it off for icon-only buttons; buttons with live text keep their text
 
 These change what the Presets tab gives you. They are saved with the connection, so they are in Companion's config export too. Buttons already on a page keep their look: drag them in again, or edit them. Text turns black or white to suit the colour, but the icons are always white, so very light backgrounds hide them.
@@ -51,7 +51,7 @@ While working on the module, you can skip packaging: in Companion's launcher win
 - `/prompter/unsubscribe` stops it straight away (sent when the connection is disabled or removed).
 - When PowerPoint goes from working to a problem (no deck, not running, lost), the module waits about a second before showing it. Leaving a slideshow can report "no deck" for a moment, and this stops the button flashing red. Real problems still show after that second.
 
-The JSON has: `playing`, `speed`, `slide`, `total`, `mode` (`show` or `edit`), `builds`, `buildsTotal`, `connection` (`ok`, `notRunning`, `noDeck`, `lost`), `pptFocused`, `voiceFollow`, `voicePaused`, `voiceState`, `followState`, `onTop`, `bar`, `textSize`, `preset`, `videoPresent`, `videoPlaying`, `videoPosition` and `videoLength` (seconds), `fullscreen`, `settingsOpen`, `role` (`host` or `display`) and `version`.
+The JSON has: `playing`, `speed`, `slide`, `total`, `mode` (`show`, `edit`, or `document` while a Word or PDF script is open), `document` (the script's file name, or empty), `builds`, `buildsTotal`, `connection` (`ok`, `notRunning`, `noDeck`, `lost`), `pptFocused`, `voiceFollow`, `voicePaused`, `voiceState`, `followState`, `onTop`, `bar`, `textSize`, `preset`, `videoPresent`, `videoPlaying`, `videoPosition` and `videoLength` (seconds), `fullscreen`, `settingsOpen`, `role` (`host` or `display`) and `version`.
 
 Any other OSC sender can use the same messages, for example to show status in another tool.
 

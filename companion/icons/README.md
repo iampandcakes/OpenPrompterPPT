@@ -17,9 +17,9 @@ Drop PNG files here to replace the built-in button icons, for example icons from
 How the files are handled:
 
 - The whole picture is used, including the space round its edges, so it looks as it does in the download. Square PNGs (512 x 512 or bigger) work best; others are centred.
-- It is made white to match the other icons, so a plain black Noun Project download is ideal.
+- It is made white to match the other icons, so a plain black such as those from Noun Project or similar are ideal.
 - A white background is made clear. Crop off any credit text first, or it becomes part of the icon.
 - To keep a picture's own colours, name it `play.keep.png`.
 - A name not in the list adds a new icon. Presets only use the names above, but you can use the new one in your own changes to `src/presets.js`.
 
-Noun Project icons used under the free licence (CC BY) need a credit, such as "Play by Jane Doe from Noun Project". Put the credits in `CREDITS.md` in this folder, especially if the module is ever shared or published.
+

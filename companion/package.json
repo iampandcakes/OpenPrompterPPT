@@ -1,6 +1,6 @@
 {
 	"name": "openprompterppt",
-	"version": "0.1.8",
+	"version": "0.1.10",
 	"main": "src/main.js",
 	"type": "module",
 	"private": true,
@@ -12,6 +12,7 @@
 		"test": "node --test tests/"
 	},
 	"license": "MIT",
+	"author": "Sebastian Cook-Wiss",
 	"repository": {
 		"type": "git",
 		"url": "git+https://github.com/iampandcakes/OpenPrompterPPT.git"

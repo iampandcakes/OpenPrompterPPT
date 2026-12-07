@@ -110,6 +110,26 @@ export function UpdateActions(self) {
 			callback: (event) => self.send('goto', event.options.slide),
 		},
 
+		document_toggle: {
+			name: 'Script: open / close (Word or PDF)',
+			description: 'Closes the open script and goes back to PowerPoint, or opens the most recent script',
+			options: [],
+			callback: () => self.send('document/toggle'),
+		},
+
+		document_recent: {
+			name: 'Script: open a recent one',
+			description: 'Opens a script from the Recent list in the Open menu (1 is the newest)',
+			options: [{ id: 'number', type: 'number', label: 'Recent number (1 = newest)', default: 1, min: 1, max: 8 }],
+			callback: (event) => self.send('document/recent', Math.round(Number(event.options.number) || 1)),
+		},
+
+		document_close: {
+			name: 'Script: close, back to PowerPoint',
+			options: [],
+			callback: () => self.send('document/close'),
+		},
+
 		voice: {
 			name: 'Voice follow: pause / resume',
 			options: [onOffToggle('Voice follow')],

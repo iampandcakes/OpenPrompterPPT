@@ -1,0 +1,11 @@
+name: Idea or request
+description: Something that would make OpenPrompterPPT better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      description: What you are trying to do at your events, and what would help.
+    validations:
+      required: true

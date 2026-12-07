@@ -424,6 +424,12 @@
       <ScopeToggle keys={["keepOnTop"]} bind:globalKeys={settings.globalKeys} />
     </label>
     <p class="note">Ctrl+Alt+T switches this on and off.</p>
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.allowCapture} />
+      <span>Show the teleprompter in screenshots, recordings and screen sharing</span>
+      <ScopeToggle keys={["allowCapture"]} bind:globalKeys={settings.globalKeys} />
+    </label>
+    <p class="note">Off by default, so the notes stay hidden when you share your screen or record it.</p>
     <label>
       <span>PowerPoint focus warning</span>
       <select value={focusChoice} on:change={(e) => setFocus(e.currentTarget.value)}>

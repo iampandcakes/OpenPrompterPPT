@@ -64,6 +64,9 @@ pub struct Hooks {
     pub event: Arc<dyn Fn(&str, &str) + Send + Sync>,
     // Sends a command to the PowerPoint bridge, such as "next" or "goto 5".
     pub bridge_command: Arc<dyn Fn(&str) + Send + Sync>,
+    // Opens or closes a Word / PDF script on the host, such as
+    // "document:toggle" (see document_command_for).
+    pub document_command: Arc<dyn Fn(&str) + Send + Sync>,
     // Stops this laptop's own bridge (a display does not run one).
     pub stop_bridge: Arc<dyn Fn() + Send + Sync>,
 }
@@ -187,6 +190,18 @@ pub fn bridge_command_for(command: &str) -> Option<String> {
             } else {
                 None
             }
+        }
+    }
+}
+
+// A display may also open or close the host's Word / PDF script, but only by
+// these commands: never a file path. Returns the command, or None.
+pub fn document_command_for(command: &str) -> Option<String> {
+    match command {
+        "document:close" | "document:toggle" => Some(command.to_string()),
+        _ => {
+            let number: u32 = command.strip_prefix("document:recent:")?.parse().ok()?;
+            (1..=99).contains(&number).then(|| format!("document:recent:{number}"))
         }
     }
 }
@@ -500,6 +515,8 @@ fn handle_client(hooks: Hooks, stream: TcpStream, peer: SocketAddr, code: String
             let command = value.get("command").and_then(|c| c.as_str()).unwrap_or("");
             if let Some(bridge_line) = bridge_command_for(command) {
                 (hooks.bridge_command)(&bridge_line);
+            } else if let Some(document) = document_command_for(command) {
+                (hooks.document_command)(&document);
             }
         }
     }
@@ -910,6 +927,13 @@ mod tests {
                     "slide:goto:5\nquit", "settings", "text:bigger", "toggle", ""] {
             assert_eq!(bridge_command_for(bad), None, "{bad:?} must be refused");
         }
+        assert_eq!(document_command_for("document:toggle").as_deref(), Some("document:toggle"));
+        assert_eq!(document_command_for("document:recent:2").as_deref(), Some("document:recent:2"));
+        for bad in ["document:recent:0", "document:recent:-1", "document:recent:x", "document:open:a.docx",
+                    "document:recent:2
+quit", "slide:next", ""] {
+            assert_eq!(document_command_for(bad), None, "{bad:?} must be refused");
+        }
     }
 
     fn test_hooks() -> (Hooks, Arc<Mutex<Vec<(String, String)>>>, Arc<Mutex<Vec<String>>>) {
@@ -919,6 +943,7 @@ mod tests {
         let hooks = Hooks {
             event: Arc::new(move |name, text| e.lock().unwrap().push((name.to_string(), text.to_string()))),
             bridge_command: Arc::new(move |line| c.lock().unwrap().push(line.to_string())),
+            document_command: Arc::new(|_| {}),
             stop_bridge: Arc::new(|| {}),
         };
         (hooks, events, commands)

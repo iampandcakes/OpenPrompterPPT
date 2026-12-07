@@ -24,6 +24,7 @@ The **Preset buttons** settings on this connection set the colours the presets u
 
 - Scrolling: play / pause / toggle, faster / slower, set speed, nudge up / down, back to the top
 - PowerPoint: next / previous (one click, like a clicker), go to slide
+- Script (Word or PDF): open / close, open a recent one, close and go back to PowerPoint
 - Voice follow: pause / resume / toggle
 - Text: bigger / smaller, set size
 - Preset: load by number
@@ -32,11 +33,11 @@ The **Preset buttons** settings on this connection set the colours the presets u
 
 ### Feedbacks
 
-Playing / paused, speed is, PowerPoint connected / problem / in focus, slideshow running, last slide, slide is, builds left, video playing, voice listening / paused / lost its place, keep on top, full screen, top bar, settings open, loaded preset is, connected / not connected.
+Playing / paused, speed is, PowerPoint connected / problem / in focus, slideshow running, last slide, slide is, builds left, script open, video playing, voice listening / paused / lost its place, keep on top, full screen, top bar, settings open, loaded preset is, connected / not connected.
 
 ### Variables
 
-`connected`, `scrolling`, `speed`, `slide`, `slides_total`, `slide_text`, `slides_remaining`, `builds`, `builds_total`, `builds_remaining`, `mode`, `powerpoint`, `powerpoint_focus`, `powerpoint_status`, `voice`, `voice_follow`, `text_size`, `preset`, `video_position`, `video_length`, `video_remaining`, `video_status`, `on_top`, `fullscreen`, `top_bar`, `role`, `version`.
+`connected`, `scrolling`, `speed`, `slide`, `slides_total`, `slide_text`, `slides_remaining`, `builds`, `builds_total`, `builds_remaining`, `mode`, `powerpoint`, `powerpoint_focus`, `powerpoint_status`, `voice`, `voice_follow`, `text_size`, `preset`, `video_position`, `video_length`, `video_remaining`, `video_status`, `document`, `document_toggle`, `on_top`, `fullscreen`, `top_bar`, `role`, `version`.
 
 Use them in button text as `$(opppt:slide_text)` (replace `opppt` with your connection's label).
 

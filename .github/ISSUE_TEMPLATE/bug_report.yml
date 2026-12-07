@@ -1,0 +1,47 @@
+name: Bug report
+description: Something is not working as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead. Screenshots help.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: OpenPrompterPPT version
+      description: Windows Settings > Apps > Installed apps
+      placeholder: "0.9.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: "Windows 11 23H2"
+  - type: input
+    id: powerpoint
+    attributes:
+      label: PowerPoint version
+      placeholder: "Microsoft 365, version 2411"
+  - type: dropdown
+    id: setup
+    attributes:
+      label: Setup
+      options:
+        - One laptop
+        - Two laptops (host and display)
+        - Not sure
+  - type: checkboxes
+    id: parts
+    attributes:
+      label: Which parts are involved?
+      options:
+        - label: PowerPoint notes
+        - label: Word or PDF script
+        - label: Voice follow
+        - label: Companion / OSC
+        - label: Hotkeys or clicker

@@ -5,7 +5,7 @@ the second copy shows.
 
 Start the second copy in another PowerShell window, with its own profile (its own settings and presets):
 
-    cd C:\Users\mrseb\OpenPrompterPPT
+    cd <the OpenPrompterPPT folder>
     $env:OPPPT_PROFILE = "display"
     .\src-tauri\target\debug\OpenPrompterPPT.exe
 

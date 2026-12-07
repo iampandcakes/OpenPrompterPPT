@@ -48,8 +48,8 @@ export function UpdateFeedbacks(self) {
 		),
 		powerpoint_problem: simple(
 			'PowerPoint: problem',
-			'PowerPoint is closed, has no deck open, or stopped replying',
-			(x) => x.connection !== 'ok',
+			'PowerPoint is closed, has no deck open, or stopped replying (not while a script is open)',
+			(x) => x.mode !== 'document' && x.connection !== 'ok',
 			RED,
 		),
 		powerpoint_focus: simple(
@@ -60,8 +60,8 @@ export function UpdateFeedbacks(self) {
 		),
 		powerpoint_not_focus: simple(
 			'PowerPoint: not in focus',
-			'Another window is in focus, so a clicker may not reach PowerPoint',
-			(x) => !x.pptFocused,
+			'Another window is in focus, so a clicker may not reach PowerPoint (not while a script is open)',
+			(x) => x.mode !== 'document' && !x.pptFocused,
 			AMBER,
 			BLACK,
 		),
@@ -91,6 +91,12 @@ export function UpdateFeedbacks(self) {
 			(x) => Number(x.buildsTotal) > Number(x.builds),
 			AMBER,
 			BLACK,
+		),
+		document_open: simple(
+			'Script: a Word or PDF script is open',
+			'A script is shown in place of PowerPoint notes',
+			(x) => x.mode === 'document',
+			GREEN,
 		),
 		video_playing: simple(
 			'Video: playing',

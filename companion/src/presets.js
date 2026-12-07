@@ -17,6 +17,7 @@ export const PRESET_COLOURS = {
 	colour_voice: ['Voice follow buttons background', 0x2a1450],
 	colour_presets: ['Preset load buttons background', 0x053c3c],
 	colour_slides: ['Next / previous background', 0x0050c0],
+	colour_documents: ['Word / PDF script buttons background', 0x4a2c08],
 	colour_display: ['Display-only background', 0x000000],
 }
 
@@ -79,6 +80,7 @@ export function UpdatePresets(self) {
 	const PURPLE = colour(self.config, 'colour_voice')
 	const TEAL = colour(self.config, 'colour_presets')
 	const BLUE = colour(self.config, 'colour_slides')
+	const BROWN = colour(self.config, 'colour_documents')
 	const SHOW = colour(self.config, 'colour_display')
 	const labels = self.config?.preset_labels !== false
 
@@ -246,6 +248,47 @@ export function UpdatePresets(self) {
 			bgcolor: SHOW,
 		}),
 	])
+
+	const scriptButtons = [
+		button('document_toggle', {
+			name: 'Script open / close (back to PowerPoint)',
+			text: `${v('document_toggle')}`,
+			size: 'auto',
+			actions: [act('document_toggle')],
+			feedbacks: [lit('document_open', GREEN), offline],
+			bgcolor: BROWN,
+		}),
+	]
+	for (let n = 1; n <= 3; n++) {
+		scriptButtons.push(
+			button(`document_recent_${n}`, {
+				name: `Open recent script ${n}`,
+				text: `RECENT\\n${n}`,
+				size: '12',
+				actions: [act('document_recent', { number: n })],
+				feedbacks: [offline],
+				bgcolor: BROWN,
+			}),
+		)
+	}
+	scriptButtons.push(
+		button('document_close', {
+			name: 'Close script, back to PowerPoint',
+			text: 'CLOSE\\nSCRIPT',
+			size: '12',
+			actions: [act('document_close')],
+			feedbacks: [offline],
+			bgcolor: BROWN,
+		}),
+		button('document_name', {
+			name: 'Open script name (display only)',
+			text: `${v('document')}`,
+			size: 'auto',
+			feedbacks: [lit('document_open', GREEN), offline],
+			bgcolor: SHOW,
+		}),
+	)
+	section('scripts', 'Word / PDF scripts', 'Open a recent script, or close it and go back to PowerPoint', scriptButtons)
 
 	section('voice', 'Voice follow', 'Pause and resume following the speaker', [
 		button('voice_toggle', {

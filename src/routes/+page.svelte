@@ -91,8 +91,16 @@
     }
   }
 
+  let picking = false;
+
   async function openDocument(path?: string) {
     docMenu = false;
+    // The file picker can take a moment to appear the first time, so a
+    // second click does not open a second one.
+    if (!path) {
+      if (picking) return;
+      picking = true;
+    }
     try {
       const name = path
         ? await invoke<string>("open_document", { path })
@@ -100,6 +108,8 @@
       if (name) showToast("Opened " + name);
     } catch (e) {
       showToast(String(e), 6000);
+    } finally {
+      if (!path) picking = false;
     }
   }
 
@@ -771,6 +781,7 @@
     } else if (data.type === "status") {
       delete lastByType.slide;
       delete lastByType.clicks;
+      docName = ""; // a closed document, with PowerPoint not ready
 
       if (data.state === "no_powerpoint") {
         status = "PowerPoint is NOT running";
@@ -824,6 +835,10 @@
         }
       }),
       listen<string>("control", handleControl),
+      // Companion / OSC opened or closed a document.
+      listen<{ text: string; error: boolean }>("document-message", (event) => {
+        showToast(event.payload.text, event.payload.error ? 6000 : 2500);
+      }),
       listen<unknown>("voice-status", handleVoiceStatus),
       listen<unknown>("voice-text", handleVoiceText),
       listen<unknown>("voice-recording", handleRecording),
@@ -1050,8 +1065,11 @@
               <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
               <div class="doc-menu" on:click|stopPropagation>
                 <button on:click={() => openDocument()}>Open Word or PDF...</button>
+                {#if recent.length}
+                  <div class="doc-recent-title">Recent</div>
+                {/if}
                 {#each recent as r (r.path)}
-                  <button disabled={!r.exists} title={r.path} on:click={() => openDocument(r.path)}>
+                  <button class="doc-recent" disabled={!r.exists} title={r.path} on:click={() => openDocument(r.path)}>
                     {r.name}{r.exists ? "" : " (missing)"}
                   </button>
                 {/each}
@@ -1062,7 +1080,7 @@
             {/if}
           </span>
           <span class="ctl-text">&middot;</span>
-          <button class="link" on:click={openSettings}>Settings</button>
+          <button class="link settings-link" on:click={openSettings}>Settings</button>
         </span>
         <span class="line preset-name keep">{s.showPresetName && presetName ? presetName : ""}</span>
       </div>
@@ -1278,6 +1296,10 @@
     .ctl-text {
       display: none;
     }
+    /* Without the dot between them, room so the two hover pills don't overlap. */
+    .link.settings-link {
+      margin-left: 0.7rem;
+    }
     .mode-cell {
       min-width: 0;
     }
@@ -1330,6 +1352,8 @@
     transition: background-color 0.15s ease, color 0.15s ease;
   }
   .link:hover {
+    position: relative;
+    z-index: 1;
     background: #3a3a3a;
     color: #ffffff;
     text-decoration: none;
@@ -1394,6 +1418,19 @@
   }
   .doc-menu button:hover:not(:disabled) {
     background: rgba(255, 255, 255, 0.12);
+  }
+  .doc-menu .doc-recent-title {
+    margin: 0.25rem 0.2rem 0.1rem;
+    padding: 0.35rem 0.5rem 0.1rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.15);
+    color: #8a8a8a;
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .doc-menu .doc-recent {
+    padding: 0.3rem 0.7rem;
+    font-size: 0.85rem;
   }
   .doc-menu button:disabled {
     opacity: 0.45;

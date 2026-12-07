@@ -1,8 +1,9 @@
 [package]
 name = "OpenPrompterPPT"
-version = "0.1.0"
-description = "Open Source Telepromter designed to work with MS PowerPoint notes feature"
-authors = ["you"]
+version = "0.9.0"
+description = "Open source teleprompter for PowerPoint notes"
+authors = ["Sebastian Cook-Wiss"]
+license = "GPL-3.0-only"
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
