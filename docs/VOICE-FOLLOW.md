@@ -17,7 +17,7 @@ Goal: the notes scroll by themselves, following the speaker's voice, so the oper
   The operator can nudge as normal.
 
 ## Stages
-1. Microphone picker, level meter, automatic or manual gain. (done: Settings > Voice follow)
+1. Microphone picker, level meter, automatic or manual gain. (done: Settings > Voice Follow)
 2. Recognition and matching against the current slide's notes, with a live transcript view for testing.
 3. Tuning: smoothness, recovery, accents, speed on real laptops. Needs real recordings of the
    people who will speak. Record, replay and score sessions with the tools in
@@ -35,7 +35,7 @@ Goal: the notes scroll by themselves, following the speaker's voice, so the oper
 
 ## Stage 2 notes: recognition and matching (first version)
 **Set-up (once per laptop), automatic**
-1. Settings > Voice follow > **Set up automatically**. Choose Light (74 MB), Base (141 MB, recommended)
+1. Settings > Voice Follow > **Set Up Automatically**. Choose Light (74 MB), Base (141 MB, recommended)
    or Large (465 MB; it is whisper "small.en", the real large models are far too slow for live use).
 2. Press **Download and install**. It downloads the speech helper (whisper.cpp release b5454, 8 MB) and the
    model, checks the size and SHA-256 fingerprint of each, and switches voice follow on.
@@ -46,7 +46,7 @@ Goal: the notes scroll by themselves, following the speaker's voice, so the oper
   release, change the URL, size and fingerprint there (Get-FileHash in PowerShell gives the fingerprint).
 
 **Set-up by hand (any laptop)**
-1. In Settings > Voice follow, press **Open folder**.
+1. In Settings > Voice Follow, press **Open folder**.
 2. Put in it `whisper-server.exe` and its `.dll` files (the whisper-bin-x64.zip from the whisper.cpp
    releases page, unpacked; a `Release` subfolder is fine) and a model such as `ggml-base.en.bin`.
 3. Press **Check again**, then tick **Follow the speaker's voice**.
@@ -72,7 +72,7 @@ Goal: the notes scroll by themselves, following the speaker's voice, so the oper
 - A big jump (skipping far ahead) needs two readings in a row to be believed, by design.
 
 ## Diagnostics log, noise-aware detector and notes hint (20 Nov)
-**Diagnostics log** (Settings > Voice follow > Diagnostics log)
+**Diagnostics log** (Settings > Voice Follow > Diagnostics Log)
 - One block per reading from the recogniser: time, how long it took (ms), the words heard, how much of the
   8-second window was speech, the room's noise level and speech limit, and what the matcher decided and
   why (for example "no match: nothing in the nearby notes fits these words", or "big jump seen once;
@@ -88,7 +88,7 @@ Goal: the notes scroll by themselves, following the speaker's voice, so the oper
   readings still arrive when nobody is speaking, that is what to look at first.
 - Whisper is only asked about sound when there is speech in the window, with some in the newest 1.5 s.
 
-**Notes as a hint** (Settings > Voice follow, off by default)
+**Notes as a hint** (Settings > Voice Follow, off by default)
 - Sends Whisper part of the notes as its "prompt" (what was said just before), to help with names,
   jargon and accents. Since 30 Nov: a list of the unusual words (names, long words, numbers) near the
   place, then the notes said before the 8 seconds of sound being sent. It no longer sends the notes

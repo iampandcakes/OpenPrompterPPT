@@ -4,6 +4,8 @@ OpenPrompterPPT has its own Companion connection (module), in the `companion` fo
 
 It sends commands over OSC, and OpenPrompterPPT sends its status back, so buttons can light up (playing, voice follow, last slide...) and show text such as the slide number, speed or video time left. Word and PDF scripts can be opened and closed from it too: see [DOCUMENTS.md](DOCUMENTS.md#companion-and-osc).
 
+<img src="images/Companion.png" alt="Companion buttons for OpenPrompterPPT" width="690">
+
 ## Installing it in Companion
 
 1. Build the package (once, or after changing the module):
@@ -14,7 +16,7 @@ It sends commands over OSC, and OpenPrompterPPT sends its status back, so button
    npm run package
    ```
 
-   This makes `companion/openprompterppt-0.1.10.tgz`.
+   This makes `companion/openprompterppt-0.1.12.tgz`.
 
 2. In Companion's web page, open **Modules**, choose **Import module package**, and pick that `.tgz` file.
 3. Open **Connections**, add **OpenPrompterPPT**, and enter:

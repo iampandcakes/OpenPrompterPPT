@@ -37,7 +37,7 @@ finishes changing slide.
 Scrolling and speed belong to each laptop, so for a display, point Companion at the display.
 
 ## Voice follow
-**It doesn't hear anything.** Check the microphone in Settings > Voice follow and its level meter. In
+**It doesn't hear anything.** Check the microphone in Settings > Voice Follow and its level meter. In
 Windows: Settings > Privacy & security > Microphone, and allow desktop apps to use it.
 
 **It loses its place.** It holds still and shows *Voice: unsure* until it recognises the script

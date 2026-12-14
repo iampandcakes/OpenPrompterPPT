@@ -6,7 +6,7 @@ models and settings, and get numbers that can be compared.
 
 ## 1. Record a session (in the app)
 1. Turn on voice follow and wait for "Voice: listening".
-2. Settings > Voice follow > Diagnostics log > **Record session**.
+2. Settings > Voice Follow > Diagnostics Log > **Record session**.
 3. Run the talk as normal: change slides, nudge, pause. The button shows how long it has been recording.
 4. Press **Stop recording**. **Open recordings** shows the folder.
 
@@ -32,7 +32,7 @@ npm run voice:replay -- "<session folder>" --reference
 This gives Whisper the whole recording in long pieces. That is slower but far more accurate than
 the live 8-second windows, and it says when each word was said. The result is `reference.jsonl`.
 It uses the best model in the whisper folder. For the best reference, install the Large model
-(Settings > Voice follow > Set up automatically) or name one with `--model ggml-small.en.bin`.
+(Settings > Voice Follow > Set Up Automatically) or name one with `--model ggml-small.en.bin`.
 
 ## 3. Replay (optional, to try models and the hint)
 ```

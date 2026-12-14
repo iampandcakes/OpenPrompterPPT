@@ -6,6 +6,7 @@
   import {
     DEFAULTS,
     fontStack,
+    outlineColor,
     loadSettings,
     mergeSettings,
   } from "$lib/settings";
@@ -166,7 +167,7 @@
       : connection === "notRunning"
         ? "PowerPoint is not running"
         : connection === "noDeck"
-          ? "PowerPoint is open, but no presentation is"
+          ? "PowerPoint is open, with no presentation"
           : linkProblem
             ? "Not linked to the other laptop"
             : "No reply from the PowerPoint link";
@@ -199,7 +200,7 @@
   let followState: FollowState = "waiting";
   let notesPlain = ""; // the notes as plain text, the way the follower counts their words
 
-  // ---- The diagnostics log (shown in Settings > Voice follow) ----
+  // ---- The diagnostics log (shown in Settings > Voice Follow) ----
   // Kept here because the matcher lives in this window. The settings window
   // asks for the log when it opens and then receives each new line live.
   type LogEntry = Record<string, unknown>;
@@ -236,7 +237,7 @@
     invoke("set_voice_hint", { text: hintText(notesPlain, tokens, position) }).catch(() => {});
   }
 
-  // ---- Recording a session (Settings > Voice follow > Diagnostics log) ----
+  // ---- Recording a session (Settings > Voice Follow > Diagnostics Log) ----
   // The Rust side records the sound; this adds what happened on the page, so
   // the session can be replayed and scored later (docs/VOICE-TUNING.md).
   let recording = false;
@@ -448,6 +449,10 @@
     root.setProperty("--bg-opacity", String(next.backgroundOpacity / 100));
     root.setProperty("--margin-left", next.marginLeft + "px");
     root.setProperty("--margin-right", next.marginRight + "px");
+    root.setProperty("--margin-top", next.marginTop + "px");
+    root.setProperty("--margin-bottom", next.marginBottom + "px");
+    root.setProperty("--outline-width", next.textOutlineWidth + "px");
+    root.setProperty("--outline-color", outlineColor(next));
     root.setProperty("--band-color", next.bandColor);
     root.setProperty("--band-opacity", next.bandOpacity + "%");
     root.setProperty("--band-width", next.bandWidth + "%");
@@ -1101,7 +1106,9 @@
     </div>
   {/if}
 
-  <div class="viewport" bind:this={viewport}>
+  <!-- The notes sit in .viewport, inside the margins. The background web strip
+       and the warnings fill the whole area. -->
+  <div class="viewport-area">
     {#if s.stripEnabled && s.stripHeight > 0 && s.stripPosition === "background" && s.stripUrl}
       <div class="strip-bg">
         <div class="iframe-wrapper">
@@ -1110,15 +1117,21 @@
       </div>
     {/if}
 
-    {#if s.bandEnabled}
-      <div class="band"></div>
-    {/if}
     {#if focusWarningShown}
       <div class="focus-warning" class:fw-top={s.focusWarning === "top"}>
         Clicker Disabled - PowerPoint not in Focus
       </div>
     {/if}
-    <div class="notes" bind:this={content}>{@html notesHtml}</div>
+    <div class="viewport" bind:this={viewport}>
+      {#if s.bandEnabled}
+        <div class="band"></div>
+      {/if}
+      <div class="notes" class:outlined={s.textOutlineWidth > 0} bind:this={content}>{@html notesHtml}</div>
+      {#if s.dimOutside}
+        <div class="dim dim-top"></div>
+        <div class="dim dim-bottom"></div>
+      {/if}
+    </div>
     {#if s.voiceFollow && s.voiceIndicator && voiceLabel}
       <div
         class="voice-pill"
@@ -1129,10 +1142,6 @@
       >
         {voiceLabel}
       </div>
-    {/if}
-    {#if s.dimOutside}
-      <div class="dim dim-top"></div>
-      <div class="dim dim-bottom"></div>
     {/if}
   </div>
 
@@ -1574,12 +1583,26 @@
     height: 100%;
     border: 0;
   }
-  .viewport {
+  .viewport-area {
     order: 2;
     flex: 1;
     position: relative;
     overflow: hidden;
+  }
+  .viewport {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: var(--margin-top, 0px);
+    bottom: var(--margin-bottom, 0px);
+    overflow: hidden;
     padding: 0 var(--margin-right, 24px) 0 var(--margin-left, 24px);
+  }
+  /* An outline round the letters, drawn behind them so they keep their shape.
+     The stroke is twice the width because half of it is under the letter. */
+  .notes.outlined {
+    -webkit-text-stroke: calc(var(--outline-width, 2px) * 2) var(--outline-color, #000000);
+    paint-order: stroke fill;
   }
   .band {
     position: absolute;

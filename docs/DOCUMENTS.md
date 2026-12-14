@@ -5,6 +5,8 @@ document is shown as one continuous scroll, with the same text size, colours, sp
 follow as notes.
 
 ## Opening a script
+<img src="images/Open%20Documents.png" alt="The Open menu with recent documents" width="320">
+
 - Click **Open** in the top bar, then **Open Word or PDF...**, or
 - drop the file onto the teleprompter window, or
 - pick it from the **Recent** list in the same menu (the last 8 files; a file that has been moved

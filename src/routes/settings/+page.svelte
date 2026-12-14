@@ -16,6 +16,7 @@
     MACHINE_KEYS,
     MIN_STRIP_HEIGHT,
     fontStack,
+    outlineStyle,
     isGlobal,
     loadSettings,
     mergeSettings,
@@ -101,17 +102,17 @@
   // words, so searching "flip" finds Mirroring and so on.
   const SECTIONS = [
     { id: "presets", name: "Presets", words: "preset hotkey osc companion speaker save load" },
-    { id: "text", name: "Text", words: "font size colour color opacity margin spacing background" },
+    { id: "text", name: "Text", words: "font size colour color opacity margin spacing background top bottom position outline stroke border" },
     { id: "window", name: "Window", words: "on top focus warning clicker light connection status line hotkeys icon" },
-    { id: "topbar", name: "Top bar", words: "status clock time size colour builds slide info video bar position top bottom" },
-    { id: "reading", name: "Reading line", words: "band highlight dim line" },
-    { id: "lookahead", name: "Look ahead", words: "next slide notes" },
-    { id: "strip", name: "Web strip", words: "web page timer ontime url iframe margin offset" },
+    { id: "topbar", name: "Top Bar", words: "status clock time size colour builds slide info video bar position top bottom" },
+    { id: "reading", name: "Reading Line", words: "band highlight dim line" },
+    { id: "lookahead", name: "Look Ahead", words: "next slide notes" },
+    { id: "strip", name: "Web Strip", words: "web page timer ontime url iframe margin offset" },
     { id: "mirroring", name: "Mirror", words: "mirroring flip reverse upside down" },
-    { id: "clicker", name: "Clicker button", words: "clicker f24 key double press" },
+    { id: "clicker", name: "Clicker Button", words: "clicker f24 key double press" },
     { id: "scrolling", name: "Scrolling", words: "speed nudge smooth scroll hold" },
     { id: "keys", name: "Keyboard", words: "shortcuts hotkeys keybinds keys rebind clicker import export" },
-    { id: "voice", name: "Voice follow", words: "diagnostics log hint prompt noise whisper model helper offline speech recognition microphone mic input audio sound gain level meter volume listen speech voice follow auto scroll" },
+    { id: "voice", name: "Voice Follow", words: "diagnostics log hint prompt noise whisper model helper offline speech recognition microphone mic input audio sound gain level meter volume listen speech voice follow auto scroll" },
     { id: "network", name: "Network", words: "two laptops host display pairing code address port remote cross computer wifi ethernet osc companion bitfocus udp" },
   ];
 
@@ -289,7 +290,7 @@
 </nav>
 
 <main bind:this={content}>
-  <p class="note">Changes apply to the teleprompter straight away.</p>
+  <p class="note">Changes apply immediately to the teleprompter.</p>
   {#if saveError}
     <p class="error">Could not save: {saveError}</p>
   {/if}
@@ -366,7 +367,7 @@
     </p>
     <div class="preview" style="background: {settings.backgroundColor}">
       <div
-        style="font-family: {fontStack(settings)}; font-size: {settings.fontSize}px; line-height: {settings.lineHeight}; color: {settings.textColor}; opacity: {settings.textOpacity / 100}"
+        style="font-family: {fontStack(settings)}; font-size: {settings.fontSize}px; line-height: {settings.lineHeight}; color: {settings.textColor}; opacity: {settings.textOpacity / 100}; {outlineStyle(settings)}"
       >
         <p>The quick brown fox jumps over the lazy dog.</p>
         <p>Pack my box with five dozen liquor jugs. 0123456789</p>
@@ -387,12 +388,24 @@
     </label>
     <label>
       <span>Left margin <em>{settings.marginLeft}px</em></span>
-      <input type="range" min="0" max="200" step="2" bind:value={settings.marginLeft} />
+      <input type="range" min="0" max="1200" step="2" bind:value={settings.marginLeft} />
     </label>
     <label>
       <span>Right margin <em>{settings.marginRight}px</em></span>
-      <input type="range" min="0" max="200" step="2" bind:value={settings.marginRight} />
+      <input type="range" min="0" max="1200" step="2" bind:value={settings.marginRight} />
     </label>
+    <label>
+      <span>Top margin <em>{settings.marginTop}px</em></span>
+      <input type="range" min="0" max="900" step="2" bind:value={settings.marginTop} />
+    </label>
+    <label>
+      <span>Bottom margin <em>{settings.marginBottom}px</em></span>
+      <input type="range" min="0" max="900" step="2" bind:value={settings.marginBottom} />
+    </label>
+    <p class="note">
+      The four margins place the text anywhere in the window: the notes only show inside them. The
+      reading line and its position follow the text area.
+    </p>
     <label>
       <span>Text colour</span>
       <input type="color" bind:value={settings.textColor} />
@@ -405,22 +418,39 @@
       <span>Background window opacity <em>{settings.backgroundOpacity}%</em></span>
       <input type="range" min="0" max="100" step="1" bind:value={settings.backgroundOpacity} />
     </label>
+    <label>
+      <span>Text outline <em>{settings.textOutlineWidth > 0 ? settings.textOutlineWidth + "px" : "Off"}</em></span>
+      <input type="range" min="0" max="10" step="0.5" bind:value={settings.textOutlineWidth} />
+    </label>
+    {#if settings.textOutlineWidth > 0}
+      <label>
+        <span>Outline colour</span>
+        <input type="color" bind:value={settings.textOutlineColor} />
+      </label>
+      <label>
+        <span>Outline opacity <em>{settings.textOutlineOpacity}%</em></span>
+        <input type="range" min="0" max="100" step="1" bind:value={settings.textOutlineOpacity} />
+      </label>
+    {/if}
+    <p class="note">
+      An outline keeps the text readable when the background is see-through, over slides or video.
+    </p>
   </section>
 
   <section class="sec" data-id="window">
     <h2>Window</h2>
     <label class="check">
       <input type="checkbox" bind:checked={settings.showConnectionLight} />
-      <span>Show the PowerPoint connection light</span>
+      <span>Show the PowerPoint connection status light</span>
     </label>
     <label class="check">
       <input type="checkbox" bind:checked={settings.showPresetName} />
-      <span>Show the loaded preset's name under the Settings link</span>
+      <span>Show the loaded preset under the Settings button</span>
       <ScopeToggle keys={["showPresetName"]} bind:globalKeys={settings.globalKeys} />
     </label>
     <label class="check">
       <input type="checkbox" bind:checked={settings.keepOnTop} />
-      <span>Keep the teleprompter window on top of other windows</span>
+      <span>Keep the teleprompter window on top</span>
       <ScopeToggle keys={["keepOnTop"]} bind:globalKeys={settings.globalKeys} />
     </label>
     <p class="note">Ctrl+Alt+T switches this on and off.</p>
@@ -460,7 +490,7 @@
   </section>
 
   <section class="sec" data-id="topbar">
-    <h2>Top bar</h2>
+    <h2>Top Bar</h2>
     <label>
       <span>Top bar position</span>
       <select bind:value={settings.barPosition}>
@@ -475,7 +505,7 @@
       <input type="range" min="50" max="300" step="5" bind:value={settings.barScale} />
     </label>
 
-    <h3>Slide info</h3>
+    <h3>Slide Info</h3>
     <p class="note">The big "SLIDE 3 of 10" and the mode ("Show Mode").</p>
     <label>
       <span>Size <em>{settings.slideInfoScale}%</em></span>
@@ -487,7 +517,7 @@
     </div>
 
     <h3>Builds</h3>
-    <p class="note">The animation clicks left on the slide.</p>
+    <p class="note">The number of animations left on the current slide.</p>
     <label>
       <span>Show builds</span>
       <select value={buildsChoice} on:change={(e) => setBuilds(e.currentTarget.value)}>
@@ -512,7 +542,7 @@
       <OptionalColor bind:value={settings.buildsColor} />
     </div>
 
-    <h3>Video time</h3>
+    <h3>Video Time</h3>
     <label>
       <span>Show video time</span>
       <select bind:value={settings.videoDisplay}>
@@ -554,7 +584,7 @@
   </section>
 
   <section class="sec" data-id="reading">
-    <h2>Reading line</h2>
+    <h2>Reading Line</h2>
     <label class="check">
       <input type="checkbox" bind:checked={settings.bandEnabled} />
       <span>Show a highlight band behind one line</span>
@@ -590,11 +620,11 @@
   </section>
 
   <section class="sec" data-id="lookahead">
-    <h2>Look ahead</h2>
+    <h2>Look Ahead</h2>
     <label>
       <span>Show the next slide's notes</span>
       <select bind:value={settings.lookAheadMode}>
-        <option value="inline">After the current notes</option>
+        <option value="inline">Under the current slide's notes</option>
         <option value="strip">In a strip at the bottom</option>
         <option value="off">Off</option>
       </select>
@@ -606,7 +636,7 @@
   </section>
 
   <section class="sec" data-id="strip">
-    <h2>Web strip</h2>
+    <h2>Web Strip</h2>
     <p class="note">
       Shows any web page, such as a timer, clock or cue display, in a strip
       at the top or bottom, or as a background layer behind the text.
@@ -682,7 +712,7 @@
   </section>
 
   <section class="sec" data-id="clicker">
-    <h2>Clicker button</h2>
+    <h2>Clicker Button</h2>
     <p class="note">
       Use a spare button on your clicker for scrolling. In the clicker's own
       software, set that button to press a key nothing else uses, such as
@@ -744,13 +774,13 @@
       need different keys. Export them to copy the same set to another laptop.
     </p>
     <label class="check">
-      <input type="checkbox" bind:checked={settings.hotkeysEnabled} />
-      <span>Use keyboard shortcuts on this laptop</span>
+      <input
+        type="checkbox"
+        checked={!settings.hotkeysEnabled}
+        on:change={(e) => (settings.hotkeysEnabled = !e.currentTarget.checked)}
+      />
+      <span>Disable all application keybinds</span>
     </label>
-    <p class="note">
-      Turn this off to stop the app taking any keys (the clicker button and preset hotkeys too).
-      It is useful when two copies of the app run on one computer.
-    </p>
     {#if settings.hotkeysEnabled}
       <KeybindList bind:keybinds={settings.keybinds} clickerKey={settings.clickerEnabled ? settings.clickerKey : ""} />
     {/if}
@@ -758,7 +788,7 @@
   </section>
 
   <section class="sec" data-id="voice">
-    <h2>Voice follow</h2>
+    <h2>Voice Follow</h2>
     <VoiceSettings
       bind:enabled={settings.voiceFollow}
       bind:indicator={settings.voiceIndicator}
@@ -773,7 +803,7 @@
       bind:autoGain={settings.micAutoGain}
       bind:gainDb={settings.micGainDb}
     />
-    <h3 class="sub">Diagnostics log</h3>
+    <h3 class="sub">Diagnostics Log</h3>
     <VoiceLog model={settings.voiceModel} threads={settings.voiceThreads} port={settings.voicePort} hint={settings.voiceHint} />
   </section>
 

@@ -2,6 +2,8 @@
 
 One laptop runs PowerPoint (the **host**). Another shows the notes (the **display**).
 
+<img src="images/Dual%20PC%20and%20OSC%20Control.png" alt="Two-laptop setup: the reader laptop runs PowerPoint and connects by Ethernet to the viewer laptop, which runs Companion with a Stream Deck over USB" width="800">
+
 ## Set up
 1. Put both laptops on the same network (a cable is best; a router you control is next best).
 2. Install and start OpenPrompterPPT on both.

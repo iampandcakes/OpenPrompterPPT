@@ -12,7 +12,7 @@ Start the second copy in another PowerShell window, with its own profile (its ow
 For a third copy, use a different name (for example "display2").
 
 In the second copy's Settings:
-- Keyboard: untick "Use keyboard shortcuts on this laptop" (or rebind its keys), so it does not fight the first copy.
+- Keyboard: tick "Disable all application keybinds" (or rebind its keys), so it does not fight the first copy.
 - Network: change the OSC port to 9001 and restart that copy, so Companion/OSC tests reach the right one.
 - Network: set the job to Display, address 127.0.0.1, the host's code.
 

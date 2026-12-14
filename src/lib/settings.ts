@@ -19,6 +19,11 @@ export type Settings = {
   backgroundOpacity: number; // percent (0-100)
   marginLeft: number; // pixels left of the text
   marginRight: number; // pixels right of the text
+  marginTop: number; // pixels above the text area
+  marginBottom: number; // pixels below the text area
+  textOutlineWidth: number; // pixels round each letter, 0 for none
+  textOutlineColor: string;
+  textOutlineOpacity: number; // percent
 
   // Mirroring
   mirrorX: boolean; // flip left and right
@@ -65,7 +70,7 @@ export type Settings = {
   settingsOnTop: boolean; // keep the settings window on top
   showBuilds: boolean; // builds (animation clicks) left on the slide, in the top bar
   showConnectionLight: boolean; // the coloured dot showing the PowerPoint link
-  showPresetName: boolean; // the name of the loaded preset, under the Settings link
+  showPresetName: boolean; // the name of the loaded preset, under the Settings button
   keepOnTop: boolean; // the teleprompter window stays on top of other windows
   allowCapture: boolean; // let screenshots, recordings and screen sharing see the windows
   showFocusIndicator: boolean; // shows whether PowerPoint is the window in focus
@@ -127,6 +132,11 @@ export const DEFAULTS: Settings = {
   backgroundOpacity: 100,
   marginLeft: 24,
   marginRight: 24,
+  marginTop: 0,
+  marginBottom: 0,
+  textOutlineWidth: 0,
+  textOutlineColor: "#000000",
+  textOutlineOpacity: 100,
 
   mirrorX: false,
   mirrorY: false,
@@ -232,6 +242,11 @@ export const SETTING_LABELS: Record<keyof Settings, string> = {
   backgroundOpacity: "Background window opacity",
   marginLeft: "Left margin",
   marginRight: "Right margin",
+  marginTop: "Top margin",
+  marginBottom: "Bottom margin",
+  textOutlineWidth: "Text outline width",
+  textOutlineColor: "Text outline colour",
+  textOutlineOpacity: "Text outline opacity",
   mirrorX: "Flip left and right",
   mirrorY: "Flip top and bottom",
   mirrorSettingsWindow: "Flip the settings window too",
@@ -267,7 +282,7 @@ export const SETTING_LABELS: Record<keyof Settings, string> = {
   deviceName: "This laptop's name",
   settingsOnTop: "Keep the settings window on top",
   showBuilds: "Show builds left",
-  showConnectionLight: "Show the connection light",
+  showConnectionLight: "Show the connection status light",
   showPresetName: "Show the preset name",
   keepOnTop: "Keep the teleprompter on top",
   allowCapture: "Show in screenshots and screen sharing",
@@ -400,6 +415,20 @@ export function mergeSettings(saved: unknown): Settings {
     }
   }
   return merged;
+}
+
+/** The outline colour as CSS, with its opacity mixed in. */
+export function outlineColor(s: Settings): string {
+  const color = /^#[0-9a-f]{6}$/i.test(s.textOutlineColor) ? s.textOutlineColor : "#000000";
+  const opacity = Math.min(100, Math.max(0, Number(s.textOutlineOpacity) || 0));
+  return `color-mix(in srgb, ${color} ${opacity}%, transparent)`;
+}
+
+/** Inline CSS for the text outline (for previews), or "" with the outline off. */
+export function outlineStyle(s: Settings): string {
+  const width = Number(s.textOutlineWidth) || 0;
+  if (width <= 0) return "";
+  return `-webkit-text-stroke: ${width * 2}px ${outlineColor(s)}; paint-order: stroke fill`;
 }
 
 export function fontStack(s: Settings): string {

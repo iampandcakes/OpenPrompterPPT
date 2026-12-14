@@ -30,8 +30,8 @@ focus your clicker will not reach it; the focus warning in Settings > Window can
 ## Next steps
 - **Presets**: save the settings for each speaker or layout, and switch with **Ctrl+Alt+1**, **2**,
   **3**... or from Companion. Settings > Presets.
-- **Voice follow**: the notes scroll by themselves as the speaker talks. Settings > Voice follow >
-  **Set up automatically**, choose **Base** (recommended), then **Download and install**. It needs the
+- **Voice follow**: the notes scroll by themselves as the speaker talks. Settings > Voice Follow >
+  **Set Up Automatically**, choose **Base** (recommended), then **Download and install**. It needs the
   internet once; after that everything runs on the laptop and nothing is sent anywhere.
 - **Word and PDF scripts** instead of slide notes: [DOCUMENTS.md](DOCUMENTS.md).
 - **All the keys, the clicker button and OSC commands**: [CONTROLS.md](CONTROLS.md).

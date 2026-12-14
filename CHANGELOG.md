@@ -8,7 +8,8 @@ The first release on GitHub. Everything below is new.
 - Shows the presenter notes of the current PowerPoint slide and follows the slideshow, builds included,
   in edit mode too.
 - Smooth scrolling with a set speed, nudges, mouse wheel and middle-click scrolling.
-- Text size, colours, fonts (including OpenDyslexic), a reading line, a look-ahead to the next slide's
+- Text size, colours, fonts (including OpenDyslexic), margins on all four sides, an outline
+  around the text with its own colour and opacity, a reading line, a look-ahead to the next slide's
   notes, a web strip for timers or cue pages, and mirroring for teleprompter glass.
 - Presets for different speakers and layouts, with their own hotkeys and OSC addresses.
 - Video time left for videos on the slide, and a warning when PowerPoint is not in focus.

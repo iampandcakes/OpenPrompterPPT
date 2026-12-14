@@ -390,6 +390,9 @@ export function UpdatePresets(self) {
 			name: 'Settings open / close',
 			icon: 'settings',
 			text: 'SETTINGS',
+			// Fixed sizes wrap it to SETTIN / GS; auto shrinks it to fit, as
+			// CONNECTED does on the PowerPoint button.
+			size: 'auto',
 			actions: [act('settings')],
 			feedbacks: [lit('settings_open', AMBER), offline],
 			bgcolor: GREY,

@@ -180,7 +180,7 @@
 
   {#if installOptions && files && (!files.program || !files.model || installing || installDone)}
     <div class="install">
-      <h3>Set up automatically</h3>
+      <h3>Set Up Automatically</h3>
       {#if installDone}
         <p class="status good">Installed. Voice follow is now switched on. Check the microphone below, then try it on a slide with notes.</p>
       {:else if !installOptions.supported}
@@ -214,7 +214,7 @@
     </div>
   {/if}
 
-  <h3>Speech helper files</h3>
+  <h3>Speech Helper Files</h3>
   <p class="note">
     Voice follow runs offline using Whisper. This folder needs the helper program
     (<code>whisper-server.exe</code>) and a model file (<code>ggml-....bin</code>).
@@ -236,7 +236,7 @@
   </div>
   {#if message}<p class="status bad">{message}</p>{/if}
 
-  <h3>Advanced (this laptop only)</h3>
+  <h3>Advanced (This Laptop Only)</h3>
   <label class="field">
     <span>Model file name (empty = choose automatically)</span>
     <input type="text" bind:value={model} placeholder="ggml-base.en.bin" />

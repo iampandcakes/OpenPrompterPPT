@@ -19,8 +19,9 @@ belong to each laptop, so presets never change them.
 | Ctrl+Alt+V | Pause or resume voice follow |
 | Ctrl+Alt+1, 2, 3... | Load a preset (set each preset's keys in Settings > Presets) |
 
-To stop the app taking any keys (for example when two copies run on one computer), untick
-**Use keyboard shortcuts on this laptop** in Settings > Keyboard.
+To stop the app taking any keys (for example when two copies run on one computer), tick
+**Disable all application keybinds** in Settings > Keyboard. That turns off the clicker button and
+preset hotkeys too.
 
 ## Mouse
 - The wheel scrolls the notes.
@@ -29,7 +30,7 @@ To stop the app taking any keys (for example when two copies run on one computer
 
 ## Clicker button
 A spare button on a presentation clicker can control scrolling. In the clicker's own software, set that
-button to press a key nothing else uses, such as F24. Then in Settings > Clicker button, tick
+button to press a key nothing else uses, such as F24. Then in Settings > Clicker Button, tick
 **Use a clicker button for scrolling** and choose the same key.
 
 - One press scrolls down.
