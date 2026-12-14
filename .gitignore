@@ -10,3 +10,8 @@ vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 # Compiled PowerPoint bridge (rebuilt by bridge\build.ps1)
 src-tauri/binaries/*.exe
+# Editor settings
+.vscode/
+
+# Local release files (backgrounds, ruleset exports); not part of the source
+/release-assets/
