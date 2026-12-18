@@ -8,16 +8,7 @@ It sends commands over OSC, and OpenPrompterPPT sends its status back, so button
 
 ## Installing it in Companion
 
-1. Build the package (once, or after changing the module):
-
-   ```
-   cd companion
-   npm install
-   npm run package
-   ```
-
-   This makes `companion/openprompterppt-0.1.12.tgz`.
-
+1. Download the module from the [latest release](../../../releases/latest): the file named `openprompterppt-` and a version number, ending in `.tgz`. Don't unzip it.
 2. In Companion's web page, open **Modules**, choose **Import module package**, and pick that `.tgz` file.
 3. Open **Connections**, add **OpenPrompterPPT**, and enter:
    - the address of the computer running OpenPrompterPPT (`127.0.0.1` for this computer)
@@ -26,7 +17,19 @@ It sends commands over OSC, and OpenPrompterPPT sends its status back, so button
 
 **No actions, feedbacks or presets showing?** Installing the module (step 2) is not enough: Companion only lists them once a connection has been added (step 3) and is enabled. Companion's log shows `Starting instance: <your label>` when the connection starts.
 
-To update the module, build the new version and import it the same way. Bump `version` in `companion/package.json` first, or Companion says that version is already installed.
+To update the module, download the newer `.tgz` and import it the same way.
+
+### Building it yourself
+
+Only needed if you change the module, for example to use your own icons. You need [Node.js](https://nodejs.org/).
+
+```
+cd companion
+npm install
+npm run package
+```
+
+This makes the `.tgz` file in the `companion` folder, ready to import as above. Raise `version` in `companion/package.json` first, or Companion says that version is already installed.
 
 ## Customising the buttons
 
